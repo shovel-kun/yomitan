@@ -30,13 +30,12 @@ export class DictionaryDatabase {
     constructor() {
         /** @type {Database<import('dictionary-database').ObjectStoreName>} */
         this._db = new Database();
-        globalThis._db = this._db;
         /** @type {string} */
         this._dbName = 'dict';
         /** @type {(item: string) => string} */
         this._createOnlyQuery1 = (item) => item;
         /** @type {(item: import('dictionary-database').DictionaryAndQueryRequest) => string} */
-        this._createOnlyQuery2 = (item) => item.query;
+        this._createOnlyQuery2 = (item) => String(item.query);
         /** @type {(item: import('dictionary-database').TermExactRequest) => string} */
         this._createOnlyQuery3 = (item) => item.term;
         /** @type {(item: import('dictionary-database').MediaRequest) => string} */
@@ -81,10 +80,8 @@ export class DictionaryDatabase {
 
     /** */
     async prepare() {
-        console.log(`Preparing: ${this._dbName}`);
         // do not do upgrades in web workers as they are considered to be children of the main thread and are not responsible for database upgrades
         // NOTE: RN does not have workers :)
-        const isWorker = false
         const upgrade =
             /** @type {import('database').StructureDefinition<import('dictionary-database').ObjectStoreName>[]} */
             ([
@@ -225,9 +222,9 @@ export class DictionaryDatabase {
     /**
      * @param {string} dictionaryName
      * @param {number} progressRate
-     * @param {import('dictionary-database').DeleteDictionaryProgressCallback} onProgress
+     * @param {import('dictionary-database').DeleteDictionaryProgressCallback} _onProgress
      */
-    async deleteDictionary(dictionaryName, progressRate, onProgress) {
+    async deleteDictionary(dictionaryName, progressRate, _onProgress) {
         /** @type {[objectStoreName: import('dictionary-database').ObjectStoreName, key: string][][]} */
         const targetGroups = [
             [
@@ -263,16 +260,16 @@ export class DictionaryDatabase {
         const filterKeys = (keys) => {
             ++progressData.storesProcesed;
             progressData.count += keys.length;
-            // onProgress(progressData);
-            chrome.runtime.sendMessage({action: 'progress', params: progressData});
+            _onProgress(progressData);
+            void chrome.runtime.sendMessage({action: 'progress', params: progressData});
             return keys;
         };
         const onProgressWrapper = () => {
             const processed = progressData.processed + 1;
             progressData.processed = processed;
             if ((processed % progressRate) === 0 || processed === progressData.count) {
-                // onProgress(progressData);
-                chrome.runtime.sendMessage({action: 'progress', params: progressData});
+                _onProgress(progressData);
+                void chrome.runtime.sendMessage({action: 'progress', params: progressData});
             }
         };
 
@@ -283,7 +280,9 @@ export class DictionaryDatabase {
                 const promise = this._db.bulkDelete(objectStoreName, indexName, query, filterKeys, onProgressWrapper);
                 promises.push(promise);
             }
-            await Promise.all(promises).catch(console.error);
+            await Promise.all(promises).catch((error) => {
+                log.error(error);
+            });
         }
     }
 
@@ -512,12 +511,12 @@ export class DictionaryDatabase {
     async getDictionaryCounts(dictionaryNames, getTotal) {
         // TODO: Verify implementation follows Yomitan source
         const tables = [
-            { name: 'kanji', column: 'dictionary' },
-            { name: 'kanjiMeta', column: 'dictionary' },
-            { name: 'terms', column: 'dictionary' },
-            { name: 'termMeta', column: 'dictionary' },
-            { name: 'tagMeta', column: 'dictionary' },
-            { name: 'media', column: 'dictionary' }
+            {name: 'kanji', column: 'dictionary'},
+            {name: 'kanjiMeta', column: 'dictionary'},
+            {name: 'terms', column: 'dictionary'},
+            {name: 'termMeta', column: 'dictionary'},
+            {name: 'tagMeta', column: 'dictionary'},
+            {name: 'media', column: 'dictionary'},
         ];
 
         /** @type {{table: string, column: string, query: string|null}[]} */
@@ -525,52 +524,54 @@ export class DictionaryDatabase {
 
         // Add total counts if requested
         if (getTotal) {
-            tables.forEach(table => {
+            for (const table of tables) {
                 countOperations.push({
                     table: table.name,
                     column: table.column,
-                    query: null
+                    query: null,
                 });
-            });
+            }
         }
 
         // Add per-dictionary counts
-        dictionaryNames.forEach(name => {
-            tables.forEach(table => {
+        for (const name of dictionaryNames) {
+            for (const table of tables) {
                 countOperations.push({
                     table: table.name,
                     column: table.column,
-                    query: name
+                    query: name,
                 });
-            });
-        });
+            }
+        }
 
         const rawCounts = await this._db.bulkCount(countOperations);
 
         /** @type {import('dictionary-database').DictionaryCounts} */
         const result = {
             total: getTotal ? {} : null,
-            counts: []
+            counts: [],
         };
 
         let resultIndex = 0;
 
         // Handle totals if they exist
         if (getTotal) {
-            tables.forEach(table => {
-                result.total[table.name] = rawCounts[resultIndex++];
-            });
+            for (const table of tables) {
+                if (result.total !== null) {
+                    result.total[table.name] = rawCounts[resultIndex++];
+                }
+            }
         }
 
         // Handle per-dictionary counts
-        dictionaryNames.forEach(() => {
+        for (let i = 0; i < dictionaryNames.length; ++i) {
             /** @type {import('dictionary-database').DictionaryCountGroup} */
             const group = {};
-            tables.forEach(table => {
+            for (const table of tables) {
                 group[table.name] = rawCounts[resultIndex++];
-            });
+            }
             result.counts.push(group);
-        });
+        }
 
         return result;
     }
@@ -606,19 +607,14 @@ export class DictionaryDatabase {
      * @returns {Promise<void>}
      */
     bulkAdd(objectStoreName, items, start, count) {
-        // TODO: Verify implementation follows Yomitan source
-        try {
-            return this._db.bulkAdd(objectStoreName, items, start, count);
-        } catch (e) {
-            throw e;
-        }
+        return this._db.bulkAdd(objectStoreName, items, start, count);
     }
 
     /**
      * @template {import('dictionary-database').ObjectStoreName} T
      * @param {T} objectStoreName
      * @param {import('dictionary-database').ObjectStoreData<T>} item
-     * @returns {Promise<IDBRequest<IDBValidKey>>}
+     * @returns {Promise<IDBValidKey>}
      */
     addWithResult(objectStoreName, item) {
         return this._db.addWithResult(objectStoreName, item);
@@ -819,31 +815,35 @@ export class DictionaryDatabase {
         return typeof field === 'string' && field.length > 0 ? field.split(' ') : [];
     }
 
-    // // Parent-Worker API
-    //
-    // /**
-    //  * @param {MessagePort} port
-    //  */
-    // async connectToDatabaseWorker(port) {
-    //     if (this._worker !== null) {
-    //         // executes outside of worker
-    //         this._worker.postMessage({action: 'connectToDatabaseWorker'}, [port]);
-    //         return;
-    //     }
-    //     // executes inside worker
-    //     port.onmessage = (/** @type {MessageEvent<import('dictionary-database').ApiMessageAny>} */event) => {
-    //         const {action, params} = event.data;
-    //         return invokeApiMapHandler(this._apiMap, action, params, [port], () => {});
-    //     };
-    //     port.onmessageerror = (event) => {
-    //         const error = new ExtensionError('DictionaryDatabase: Error receiving message from main thread');
-    //         error.data = event;
-    //         log.error(error);
-    //     };
-    // }
-    //
-    // /** @type {import('dictionary-database').ApiHandler<'drawMedia'>} */
-    // _onDrawMedia(params, port) {
-    //     void this.drawMedia(params.requests, port);
-    // }
+    /**
+     * @param {MessagePort} port
+     */
+    async connectToDatabaseWorker(port) {
+        if (this._worker !== null) {
+            this._worker.postMessage({action: 'connectToDatabaseWorker'}, [port]);
+            return;
+        }
+
+        port.onmessage = (/** @type {MessageEvent<import('dictionary-database').ApiMessageAny>} */ event) => {
+            const {action} = event.data;
+            switch (action) {
+                case 'drawMedia':
+                    void this._onDrawMedia(event.data.params, port);
+                    return;
+                default:
+                    log.error(`DictionaryDatabase: Unknown worker action: ${action}`);
+            }
+        };
+        port.onmessageerror = (event) => {
+            const error = new Error('DictionaryDatabase: Error receiving message from main thread');
+            /** @type {Error & {data?: unknown}} */ (error).data = event;
+            log.error(error);
+        };
+        port.start();
+    }
+
+    /** @type {import('dictionary-database').ApiHandler<'drawMedia'>} */
+    _onDrawMedia(_params, _port) {
+        log.error('DictionaryDatabase: drawMedia is not implemented in the embedded runtime');
+    }
 }

@@ -63,13 +63,9 @@ async function waitForBackendReady(webExtension) {
     const onMessage = ({action, params}, _sender, callback) => invokeApiMapHandler(apiMap, action, params, [], callback);
     chrome.runtime.onMessage.addListener(onMessage);
     try {
-        console.log('waitForBackendReady: sending requestBackendReadySignal');
         await webExtension.sendMessagePromise({action: 'requestBackendReadySignal'});
-        console.log('waitForBackendReady: waiting for applicationBackendReady');
         await promise;
-        console.log('waitForBackendReady: applicationBackendReady received');
     } finally {
-        console.log('waitForBackendReady: removing listener');
         chrome.runtime.onMessage.removeListener(onMessage);
     }
 }
@@ -216,7 +212,6 @@ export class Application extends EventDispatcher {
             })() :
             null;
 
-        console.log('Creating WebExtension');
         const webExtension = new WebExtension();
         log.configure(webExtension.extensionName);
 
@@ -224,7 +219,6 @@ export class Application extends EventDispatcher {
         const mediaDrawingWorker = inExtensionContext ? new Worker(chrome.runtime.getURL('display/media-drawing-worker.js'), {type: 'module'}) : null;
         mediaDrawingWorker?.postMessage({action: 'connectToDatabaseWorker'}, [mediaDrawingWorkerToBackendChannel.port2]);
 
-        console.log('Creating API');
         const api = new API(webExtension, mediaDrawingWorker, backendPort);
         await waitForBackendReady(webExtension);
         if (mediaDrawingWorker !== null) {
@@ -235,20 +229,16 @@ export class Application extends EventDispatcher {
         }, 20 * 1000);
 
         const {tabId, frameId} = await api.frameInformationGet();
-        console.log('Creating CrossFrameAPI')
         const crossFrameApi = new CrossFrameAPI(api, tabId, frameId);
         crossFrameApi.prepare();
-        console.log('Creating Application')
         const application = new Application(api, crossFrameApi);
         application.prepare();
         if (waitForDom) { await waitForDomContentLoaded(); }
         try {
-            console.log('Calling mainFunction')
             await mainFunction(application);
         } catch (error) {
             log.error(error);
         } finally {
-            console.log('Application ready')
             application.ready();
         }
     }

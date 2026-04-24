@@ -22,6 +22,7 @@ import {log} from '../../core/log.js';
 import {toError} from '../../core/to-error.js';
 import {getKebabCase} from '../../data/anki-template-util.js';
 import {querySelectorNotNull} from '../../dom/query-selector.js';
+import {sendNativeImportDictionary} from '../../ebireader/host-api.js';
 import {DictionaryController} from './dictionary-controller.js';
 
 export class DictionaryImportController {
@@ -261,7 +262,7 @@ export class DictionaryImportController {
      * @param {MouseEvent} e
      */
     _onImportFileButtonClick(e) {
-        this._onImportFileChange(e);
+        void this._onImportFileChange(e);
     }
 
     /**
@@ -302,12 +303,16 @@ export class DictionaryImportController {
         this._importFileDrop.classList.remove('drag-over');
         if (e.dataTransfer === null) { return; }
         /** @type {import('./modal.js').Modal} */ (this._importModal).setVisible(false);
-        /** @type {File[]} */
+        /** @type {import('dictionary-importer').FileWithUri[]} */
         const fileArray = [];
         for (const fileEntry of await this._getAllFileEntries(e.dataTransfer.items)) {
             if (!fileEntry) { return; }
             try {
-                fileArray.push(await new Promise((resolve, reject) => { fileEntry.file(resolve, reject); }));
+                const file = await /** @type {Promise<File>} */ (new Promise((resolve, reject) => { fileEntry.file(resolve, reject); }));
+                fileArray.push({
+                    file,
+                    uri: file.name,
+                });
             } catch (error) {
                 log.error(error);
             }
@@ -411,30 +416,63 @@ export class DictionaryImportController {
     }
 
     /**
-     * @param {Event} e
+     * @param {Event} _e
      */
-    async _onImportFileChange(e) {
+    async _onImportFileChange(_e) {
+        /**
+         * @typedef {{
+         *   name: string,
+         *   type?: string,
+         *   uri: string,
+         * }} NativePickedDocument
+         */
+
         /** @returns {Promise<import('dictionary-importer').FileWithUri[]>} */
         async function nativePickDocuments() {
-          const params = {};
-          return await new Promise((resolve, reject) => {
-              chrome.runtime.sendMessage({ action: 'nativePickDocuments', params }, (response) => { 
-                  const result = response && typeof response === 'object' ? response.result : null;
-                  if (!Array.isArray(result) || result.length === 0) {
-                      reject(new Error('No documents selected'));
-                      return;
-                  }
-                  const files = result.map((fileAndUri) => ({
-                    file: new File([], fileAndUri.name, {
-                      type: fileAndUri.type,
-                      lastModified: Date.now()
-                    }),
-                    uri: fileAndUri.uri
-                  }));
-                  resolve(files);
-              })
-          });
-        };
+            const params = {};
+            return await new Promise((resolve, reject) => {
+                chrome.runtime.sendMessage({action: 'nativePickDocuments', params}, (response) => {
+                    const nativeResponse = /** @type {unknown} */ (response);
+                    let result = null;
+                    if (
+                        nativeResponse !== null &&
+                        typeof nativeResponse === 'object' &&
+                        'result' in nativeResponse
+                    ) {
+                        result = /** @type {{result?: unknown}} */ (nativeResponse).result ?? null;
+                    }
+                    if (!Array.isArray(result) || result.length === 0) {
+                        reject(new Error('No documents selected'));
+                        return;
+                    }
+                    const resultItems = /** @type {unknown[]} */ (result);
+                    /** @type {import('dictionary-importer').FileWithUri[]} */
+                    const files = [];
+                    for (const value of resultItems) {
+                        if (typeof value !== 'object' || value === null) {
+                            reject(new Error('Invalid document payload'));
+                            return;
+                        }
+                        const fileAndUri = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (value));
+                        const name = fileAndUri.name;
+                        const uri = fileAndUri.uri;
+                        const type = fileAndUri.type;
+                        if (typeof name !== 'string' || typeof uri !== 'string') {
+                            reject(new Error('Invalid document payload'));
+                            return;
+                        }
+                        files.push({
+                            file: new File([], name, {
+                                type: typeof type === 'string' ? type : '',
+                                lastModified: Date.now(),
+                            }),
+                            uri,
+                        });
+                    }
+                    resolve(files);
+                });
+            });
+        }
 
         /** @type {import('./modal.js').Modal} */ (this._importModal).setVisible(false);
         const files2 = await nativePickDocuments();
@@ -481,39 +519,71 @@ export class DictionaryImportController {
         for (const url of urls) {
             onProgress({nextStep: true, index: 0, count: 0});
 
+            /**
+             * @typedef {{
+             *   name: string,
+             *   type?: string,
+             *   uri: string,
+             * }} NativeDownloadedDictionary
+             */
+
             /** @returns {Promise<import('dictionary-importer').FileWithUri>} */
             async function nativeDownloadRecommendedDicts() {
-              const params = {url};
-              return await new Promise((resolve, reject) => {
-                  chrome.runtime.sendMessage({ action: 'nativeDownloadRecommendedDicts', params }, (response) => { 
-                      const result = response && typeof response === 'object' ? response.result : null;
-                      if (!result) {
-                          reject(new Error('Failed to download recommended dictionaries'));
-                          return;
-                      }
-                      const fileAndUri = {
-                        file: new File([], result.name, {
-                          type: result.type,
-                        }),
-                        uri: result.uri
-                      };
-                      resolve(fileAndUri);
-                  })
-              });
-            };
+                const params = {url};
+                return await new Promise((resolve, reject) => {
+                    chrome.runtime.sendMessage({action: 'nativeDownloadRecommendedDicts', params}, (response) => {
+                        const nativeResponse = /** @type {unknown} */ (response);
+                        let result = null;
+                        if (
+                            nativeResponse !== null &&
+                            typeof nativeResponse === 'object' &&
+                            'result' in nativeResponse
+                        ) {
+                            result = /** @type {{result?: unknown}} */ (nativeResponse).result ?? null;
+                        }
+                        if (!result) {
+                            reject(new Error('Failed to download recommended dictionaries'));
+                            return;
+                        }
+                        if (typeof result !== 'object' || result === null) {
+                            reject(new Error('Invalid recommended dictionary payload'));
+                            return;
+                        }
+                        const nativeResult = /** @type {NativeDownloadedDictionary} */ (result);
+                        if (typeof nativeResult.name !== 'string' || typeof nativeResult.uri !== 'string') {
+                            reject(new Error('Invalid recommended dictionary payload'));
+                            return;
+                        }
+                        const fileAndUri = {
+                            file: new File([], nativeResult.name, {
+                                type: typeof nativeResult.type === 'string' ? nativeResult.type : '',
+                            }),
+                            uri: nativeResult.uri,
+                        };
+                        resolve(fileAndUri);
+                    });
+                });
+            }
 
-            function _onMessage(message) {
+            /**
+             * @param {{action?: string, params?: {nextStep?: boolean, index?: number, count?: number}}} message
+             */
+            function onMessage(message) {
                 const {action, params} = message;
-                if (action === 'xhrprogress') {
+                if (action === 'xhrprogress' && params) {
                     const {nextStep, index, count} = params;
-                    onProgress({nextStep, index, count});
+                    onProgress({
+                        nextStep: Boolean(nextStep),
+                        index: typeof index === 'number' ? index : 0,
+                        count: typeof count === 'number' ? count : 0,
+                    });
                 }
             }
 
             try {
-                chrome.runtime.onMessage.addListener(_onMessage);
+                chrome.runtime.onMessage.addListener(onMessage);
                 const file = await nativeDownloadRecommendedDicts();
-                chrome.runtime.onMessage.removeListener(_onMessage);
+                chrome.runtime.onMessage.removeListener(onMessage);
                 yield file;
             } catch (error) {
                 log.error(error);
@@ -653,31 +723,24 @@ export class DictionaryImportController {
      * @returns {Promise<Error[] | undefined>}
      */
     async _importDictionaryFromZip(file, profilesDictionarySettings, importDetails, onProgress) {
-        /** @returns {Promise<import('dictionary-worker').MessageCompleteResultSerialized>} */
+        /** @returns {Promise<import('core').Response<import('dictionary-worker').MessageCompleteResultSerialized>>} */
         async function nativeImportDictionary() {
             const params = {uri: file.uri, importDetails, onProgress};
-            return await new Promise((resolve, reject) => {
-                chrome.runtime.sendMessage({action: 'nativeImportDictionary', params}, (response) => {
-                    // Chrome-style messaging sets runtime.lastError on failure and may pass undefined/null response.
-                    const lastError = chrome.runtime.lastError;
-                    if (lastError) {
-                        reject(new Error(lastError.message || String(lastError)));
-                        return;
-                    }
-                    resolve(response);
-                });
-            });
+            return await sendNativeImportDictionary(chrome.runtime, params);
         }
 
-        function _onMessage(details) {
-            if (details.complete) { return; }
+        /**
+         * @param {import('dictionary-worker').MessageData} details
+         */
+        function onWorkerMessage(details) {
             const {action, params} = details;
             if (action === 'progress') {
-                onProgress(...params);
+                const progressArgs = /** @type {Parameters<import('dictionary-worker').ImportProgressCallback>} */ (params.args);
+                onProgress(...progressArgs);
             }
         }
 
-        chrome.runtime.onMessage.addListener(_onMessage);
+        chrome.runtime.onMessage.addListener(onWorkerMessage);
         /** @type {Error[]} */
         let errors = [];
         /** @type {import('dictionary-worker').MessageCompleteResultSerialized['result']} */
@@ -700,7 +763,7 @@ export class DictionaryImportController {
                 errors = serializedErrors.map((error) => ExtensionError.deserialize(error));
             }
         } finally {
-            chrome.runtime.onMessage.removeListener(_onMessage);
+            chrome.runtime.onMessage.removeListener(onWorkerMessage);
         }
 
         if (!result) {

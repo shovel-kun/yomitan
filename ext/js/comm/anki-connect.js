@@ -465,12 +465,25 @@ export class AnkiConnect {
 
         /** @returns {Promise<Response>} */
         async function nativeFetch() {
-          const params = { body, server };
-          const awaitedPromise = await new Promise((resolve, reject) => {
-              chrome.runtime.sendMessage({ action: 'nativeAnkiConnect', params }, (response) => { resolve(response); })
-          });
-          const result = awaitedPromise && typeof awaitedPromise === 'object' ? awaitedPromise.result : awaitedPromise;
-          return typeof result === 'string' ? parseJson(result) : result;
+            const nativeParams = {body, server};
+            /** @type {unknown} */
+            const awaitedPromise = await new Promise((resolve, _reject) => {
+                chrome.runtime.sendMessage({action: 'nativeAnkiConnect', params: nativeParams}, (nativeResponse) => {
+                    resolve(nativeResponse);
+                });
+            });
+            const result = (
+                awaitedPromise !== null &&
+                typeof awaitedPromise === 'object' &&
+                'result' in awaitedPromise
+            ) ?
+                awaitedPromise.result :
+                awaitedPromise;
+            return /** @type {Response & {data?: unknown}} */ (
+                typeof result === 'string' ?
+                    parseJson(result) :
+                    result
+            );
         }
 
         try {
@@ -490,14 +503,7 @@ export class AnkiConnect {
         } catch (e) {
             const error = new ExtensionError('Anki connection failure');
             error.data = {action, params, originalError: e};
-            // If we are calling from RN, we don't need chrome webview bridge
-            if (globalThis.senderContext === 1) {
-                // const { handleAnkiConnectAction } = await import('@/src/services/ankiconnect/AnkiConnectService');
-                response = parseJson(await handleAnkiConnectAction(body.action, body.params));
-            } else {
-                /** @type Response */
-                response = await nativeFetch();
-            }
+            response = await nativeFetch();
             if (!response.ok) {
                 throw error;
             }

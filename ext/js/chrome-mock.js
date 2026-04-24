@@ -1,6 +1,5 @@
 /*
- * Copyright (C) 2023-2025  Ebisuzawa Kurumi
- * Copyright (C) 2023-2025  Yomitan Authors
+ * Copyright (C) 2023-2026  Yomitan Authors
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -16,424 +15,449 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// Refer:
-// https://github.com/chromium/chromium/blob/c2311095314bbdfc78c95d030442b512774bfc42/tools/typescript/definitions/runtime.d.ts
-// https://github.com/chromium/chromium/blob/b11d0cf754e793dd4ad89ab1fa7013bd2d1637d0/chrome/browser/resources/chromeos/accessibility/definitions/runtime.d.ts
-// This module can be evaluated more than once in some bundling/runtime setups.
-// Avoid re-initializing the mock and wiping listeners/callback registries.
-let chrome = globalThis.chrome;
-let CrossFrameAPI = globalThis.CrossFrameAPI;
+import {parseJson} from './core/json.js';
+import {log} from './core/log.js';
 
-if (!chrome || chrome.__yomitanChromeMock !== true) {
-class ChromeEvent {
-    /**
-     * @param {Function | null} listenerAddedCallback Callback to run the first time a listener is added.
-     */
-    constructor(listenerAddedCallback) {
-        /** @type {Set<Function>} */
-        this.listeners_ = new Set();
-        /** @type {Function | null} */
-        this.listenerAddedCallback_ = listenerAddedCallback;
-    }
-
-    /**
-     * Adds a listener to this event.
-     * @param {Function} listener
-     */
-    addListener(listener) {
-        this.listeners_.add(listener);
-        if (this.listenerAddedCallback_) {
-            this.listenerAddedCallback_();
-            this.listenerAddedCallback_ = null;
-        }
-    }
-
-    /**
-     * Removes a listener from this event.
-     * @param {Function} listener
-     */
-    removeListener(listener) {
-        this.listeners_.delete(listener);
-    }
-
-    /**
-     * Calls all listeners of this event with the given args.
-     * @param {...unknown} args Args to pass to listeners.
-     */
-    callListeners(...args) {
-        try {
-            for (const listener of this.listeners_) {
-                listener(...args);
-            }
-        } catch (error) {
-            // eslint-disable-next-line no-console
-            console.error(error);
-        }
-    }
-}
-
-class Port {
-    /**
-     * @param {string} name
-     * @param {unknown} sender
-     */
-    constructor(name, sender) {
-        /** @type {string} */
-        this.name = name;
-        /** @type {unknown} */
-        this.sender = sender;
-        /** @type {ChromeEvent} */
-        this.onDisconnect = new ChromeEvent();
-        /** @type {ChromeEvent} */
-        this.onMessage = new ChromeEvent();
-    }
-
-    /**
-     * Disconnects the port
-     */
-    disconnect() {
-        if (typeof this.__portId === 'number') {
-            chrome.runtime.sendMessage({action: '__portDisconnect', params: {portId: this.__portId}});
-        }
-        this.onDisconnect.callListeners(this);
-    }
-
-    /**
-     * Posts a message through the port
-     * @param {unknown} message
-     */
-    postMessage(message) {
-        if (typeof this.__portId === 'number') {
-            chrome.runtime.sendMessage({action: '__portPostMessage', params: {portId: this.__portId, message}});
-            return;
-        }
-        this.onMessage.callListeners(message);
-    }
-}
-
-/** @type {Record<number, Function>} */
-const callbackRegistry = {};
-let messageId = 0;
-let callbackId = 0;
-
-/** @param {Function} fn */
-function defer(fn) {
-    if (typeof setTimeout === 'function') {
-        setTimeout(fn, 0);
-    } else {
-        fn();
-    }
-}
-
-/** @type {Map<string, unknown>} */
-const sessionStorageMap = new Map();
+const CHROME_MOCK_BRAND_KEY = '__yomitanChromeMock';
+const PORT_ID_KEY = '__portId';
+const NATIVE_STORAGE_LOAD_KEY = '_nativeStorageLoad';
+const NATIVE_STORAGE_SAVE_KEY = '_nativeStorageSave';
 
 /**
- * Ensures a stable tabId/frameId per JS context.
- * - tabId: shared across frames within the same WebView "tab" (default: 1)
- * - frameId: 0 for top frame; random non-zero for subframes
+ * @returns {boolean}
  */
-function ensureFrameIdentity() {
-    if (!(typeof globalThis.tabId === 'number' && Number.isFinite(globalThis.tabId))) {
-        globalThis.tabId = 1;
-    }
-    if (!(typeof globalThis.frameId === 'number' && Number.isFinite(globalThis.frameId))) {
-        let isTop = false;
-        try {
-            isTop = (globalThis.top === globalThis);
-        } catch (e) {
-            isTop = false;
-        }
-        if (isTop) {
-            globalThis.frameId = 0;
-        } else {
-            const n = (Math.random() * 2147483647) | 0;
-            globalThis.frameId = n === 0 ? 1 : n;
-        }
-    }
+function hasChromeMockBrand() {
+    return globals.chrome?.[CHROME_MOCK_BRAND_KEY] === true;
 }
 
 /**
- * Creates a Chrome-like message sender object.
- * Some Yomitan background APIs require `sender.tab.id` (e.g. `api.getZoom`).
- *
- * @param {number} id
- * @returns {{id: number, tab?: {id: number}, frameId?: number}}
+ * @param {string} key
+ * @returns {unknown}
  */
-function createSender(id) {
-    // Background senderContext is 1; avoid pretending background is a tab.
-    if (id === 1) {
-        return {id};
-    }
-    ensureFrameIdentity();
-    return {id, tab: {id: globalThis.tabId}, frameId: globalThis.frameId};
+function nativeStorageLoad(key) {
+    const load = globals[NATIVE_STORAGE_LOAD_KEY];
+    return typeof load === 'function' ? load(key) : void 0;
 }
 
-/** @type {Map<number, Port>} */
-const portRegistry = new Map();
+/**
+ * @param {string} key
+ * @param {unknown} value
+ * @returns {void}
+ */
+function nativeStorageSave(key, value) {
+    const save = globals[NATIVE_STORAGE_SAVE_KEY];
+    if (typeof save === 'function') {
+        save(key, value);
+    }
+}
 
-chrome = {
-    __yomitanChromeMock: true,
-    tabs: {
+/** @type {import('ebireader-runtime').EmbeddedGlobals} */
+const globals = /** @type {import('ebireader-runtime').EmbeddedGlobals} */ (/** @type {unknown} */ (globalThis));
+/** @type {import('ebireader-runtime').ChromeMockApi} */
+let chrome = (
+    globals.chrome &&
+    hasChromeMockBrand()
+) ?
+    globals.chrome :
+    /** @type {import('ebireader-runtime').ChromeMockApi} */ (/** @type {unknown} */ ({}));
+/** @type {import('ebireader-runtime').CrossFrameAPIConstructor | undefined} */
+let CrossFrameAPI = globals.CrossFrameAPI;
+
+/**
+ * @typedef {{
+ *     action: string;
+ *     params: {
+ *         callbackId?: number;
+ *         messageId?: number;
+ *         [key: string]: unknown;
+ *     };
+ * }} RuntimeMessage
+ */
+
+if (!hasChromeMockBrand()) {
+    class ChromeEvent {
         /**
-         * @param {{url?: string}} createProperties
-         * @param {(tab: chrome.tabs.Tab) => void} [callback]
+         * @param {import('ebireader-runtime').ChromeMockListener | null} [listenerAddedCallback]
          */
-        create(createProperties, callback) {
-            const tab = /** @type {chrome.tabs.Tab} */ ({
-                id: 1,
-                url: (createProperties && typeof createProperties.url === 'string') ? createProperties.url : '',
-            });
-            if (typeof callback === 'function') {
-                defer(() => callback(tab));
-            }
-        },
+        constructor(listenerAddedCallback = null) {
+            /** @type {Set<import('ebireader-runtime').ChromeMockListener>} */
+            this._listeners = new Set();
+            /** @type {import('ebireader-runtime').ChromeMockListener | null} */
+            this._listenerAddedCallback = listenerAddedCallback;
+        }
+
         /**
-         * @param {number} tabId
-         * @param {{frameId: number, name: string}} connectInfo
-         * @returns {Port}
+         * @param {import('ebireader-runtime').ChromeMockListener} listener
          */
-        connect(tabId, connectInfo) {
-            const {frameId, name} = connectInfo;
-            const sender = {tab: {id: tabId}, frameId};
-            return new Port(name, sender);
-        },
-    },
-    declarativeNetRequest: {
-        /**
-         * @param {Function} callback
-         */
-        getSessionRules(callback) {
-            if (typeof callback === 'function') {
-                setTimeout(() => callback([]), 0);
-            }
-        },
-        /**
-         * @param {chrome.declarativeNetRequest.UpdateRuleOptions} _options
-         * @param {Function} [callback]
-         */
-        updateSessionRules(_options, callback) {
-            if (typeof callback === 'function') {
-                setTimeout(callback, 0);
-            }
-        },
-        /**
-         * @param {Function} callback
-         */
-        getDynamicRules(callback) {
-            if (typeof callback === 'function') {
-                setTimeout(() => callback([]), 0);
-            }
-        },
-        /**
-         * @param {chrome.declarativeNetRequest.UpdateRuleOptions} _options
-         * @param {Function} [callback]
-         */
-        updateDynamicRules(_options, callback) {
-            if (typeof callback === 'function') {
-                setTimeout(callback, 0);
+        addListener(listener) {
+            this._listeners.add(listener);
+            if (this._listenerAddedCallback !== null) {
+                this._listenerAddedCallback();
+                this._listenerAddedCallback = null;
             }
         }
-    },
-    // MV3 APIs used by Yomitan's background script. In our embedded WebView/QuickJS environment we
-    // don't actually "inject" scripts/CSS via Chrome; these operations are handled natively, so
-    // these are implemented as no-op success callbacks.
-    scripting: {
-        /**
-         * @param {unknown} _details
-         * @param {Function} [callback]
-         */
-        insertCSS(_details, callback) {
-            if (typeof callback === 'function') {
-                setTimeout(callback, 0);
-            }
-        },
-        /**
-         * @param {unknown} _scripts
-         * @param {Function} [callback]
-         */
-        registerContentScripts(_scripts, callback) {
-            if (typeof callback === 'function') {
-                setTimeout(callback, 0);
-            }
-        },
-        /**
-         * @param {unknown} _filter
-         * @param {Function} callback
-         */
-        getRegisteredContentScripts(_filter, callback) {
-            if (typeof callback === 'function') {
-                setTimeout(() => callback([]), 0);
-            }
-        },
-        /**
-         * @param {unknown} _filter
-         * @param {Function} [callback]
-         */
-        unregisterContentScripts(_filter, callback) {
-            if (typeof callback === 'function') {
-                setTimeout(callback, 0);
-            }
-        },
-    },
-    runtime: {
-        /** @param {Function} callback */
-        getPlatformInfo(callback) {
-            const result = {os: 'android', arch: 'arm', nacl_arch: 'arm'};
-            if (typeof callback === 'function') {
-                setTimeout(() => callback(result), 0);
-            }
-        },
-        /** @type {ChromeEvent} */
-        onMessage: new ChromeEvent(null),
-        /**
-         * @param {unknown} message
-         * @param {Function} callback
-         */
-        sendMessage(message, callback) {
-            /** @type {{action: string, params: {callbackId?: number, messageId?: number}}} */
-            let modifiedMessage;
 
-            if (typeof message === 'string') {
-                try {
-                    modifiedMessage = JSON.parse(message);
-                } catch (error) {
-                    console.error('JSON.parse error', error);
-                    modifiedMessage = {action: message, params: {}};
+        /**
+         * @param {import('ebireader-runtime').ChromeMockListener} listener
+         */
+        removeListener(listener) {
+            this._listeners.delete(listener);
+        }
+
+        /**
+         * @param {import('ebireader-runtime').ChromeMockListener} listener
+         * @returns {boolean}
+         */
+        hasListener(listener) {
+            return this._listeners.has(listener);
+        }
+
+        /**
+         * @returns {boolean}
+         */
+        hasListeners() {
+            return this._listeners.size > 0;
+        }
+
+        /**
+         * @param {...unknown} args
+         */
+        callListeners(...args) {
+            try {
+                for (const listener of this._listeners) {
+                    listener(...args);
                 }
-            } else if (typeof message === 'object' && message !== null) {
-                modifiedMessage = {...message};
-            } else {
-                modifiedMessage = {action: String(message), params: {}};
+            } catch (error) {
+                // eslint-disable-next-line no-console
+                console.error(error);
             }
+        }
+    }
 
-            modifiedMessage.params ??= {};
+    class Port {
+        /** @type {number | undefined} */
+        __portId;
 
-            modifiedMessage.params.callbackId =
-                'callbackId' in modifiedMessage.params ?
-                modifiedMessage.params.callbackId :
-                callbackId++;
-
-            const id = messageId++;
-            callbackRegistry[id] = callback;
-
-            modifiedMessage.params.messageId = id;
-
-            this.onMessage.callListeners(
-                modifiedMessage,
-                createSender(globalThis.senderContext),
-                (response) => {
-                    const registeredCallback = callbackRegistry[modifiedMessage.params.messageId];
-                    if (registeredCallback) {
-                        // console.log('chrome-mock: Response is:', JSON.stringify(response));
-                        registeredCallback(response);
-                        delete callbackRegistry[modifiedMessage.params.messageId];
-                    }
-                },
-            );
-        },
-        /**
-         * @param {unknown} message
-         * @param {unknown} sender
-         * @param {Function} callback
-         */
-        sendMessageWithSender(message, sender, callback) {
-            /** @type {{action: string, params: {callbackId?: number, messageId?: number}}} */
-            let modifiedMessage;
-
-            if (typeof message === 'string') {
-                try {
-                    modifiedMessage = JSON.parse(message);
-                } catch (error) {
-                    // eslint-disable-next-line no-console
-                    console.error('JSON.parse error', error);
-                    modifiedMessage = {action: message, params: {}};
-                }
-            } else if (typeof message === 'object' && message !== null) {
-                modifiedMessage = {...message};
-            } else {
-                modifiedMessage = {action: String(message), params: {}};
-            }
-
-            modifiedMessage.params ??= {};
-
-            modifiedMessage.params.callbackId =
-                'callbackId' in modifiedMessage.params ?
-                modifiedMessage.params.callbackId :
-                callbackId++;
-
-            const id = messageId++;
-            callbackRegistry[id] = callback;
-
-            modifiedMessage.params.messageId = id;
-
-            this.onMessage.callListeners(
-                modifiedMessage,
-                createSender(sender),
-                (response) => {
-                    const registeredCallback = callbackRegistry[modifiedMessage.params.messageId];
-                    if (registeredCallback) {
-                        // console.log('chrome-mock: Response is:', JSON.stringify(response));
-                        registeredCallback(response);
-                        delete callbackRegistry[modifiedMessage.params.messageId];
-                    }
-                },
-            );
-        },
-        /**
-         * @param {Function} [callback]
-         */
-        openOptionsPage(callback) {
-            if (typeof callback === 'function') {
-                defer(callback);
-            }
-        },
-        /** @type {ChromeEvent} */
-        onInstalled: new ChromeEvent(null),
-        /** @type {ChromeEvent} */
-        onConnect: new ChromeEvent(null),
         /**
          * @param {string} name
-         * @returns {Port}
+         * @param {unknown} sender
          */
-        connect(name) {
-            const port = new Port(name, undefined);
-            this.onConnect.callListeners(port);
-            return port;
-        },
+        constructor(name, sender) {
+            /** @type {string} */
+            this.name = name;
+            /** @type {unknown} */
+            this.sender = sender;
+            /** @type {import('ebireader-runtime').ChromeMockEvent} */
+            this.onDisconnect = new ChromeEvent();
+            /** @type {import('ebireader-runtime').ChromeMockEvent} */
+            this.onMessage = new ChromeEvent();
+            /** @type {number | undefined} */
+            this[PORT_ID_KEY] = void 0;
+        }
+
         /**
-         * @param {string} url
-         * @returns {string}
+         *
          */
-        getURL(url) {
-            const path = (typeof url === 'string' && url.length > 0) ?
-                (url.startsWith('/') ? url : `/${url}`) :
-                '/';
-            return `http://127.0.0.1:2453${path}`;
-        },
+        disconnect() {
+            if (typeof this[PORT_ID_KEY] === 'number') {
+                chrome.runtime.sendMessage({action: '__portDisconnect', params: {portId: this[PORT_ID_KEY]}});
+            }
+            this.onDisconnect.callListeners(this);
+        }
+
         /**
-         * @returns {chrome.runtime.Manifest}
+         * @param {unknown} message
          */
-        getManifest() {
+        postMessage(message) {
+            if (typeof this[PORT_ID_KEY] === 'number') {
+                chrome.runtime.sendMessage({action: '__portPostMessage', params: {portId: this[PORT_ID_KEY], message}});
+                return;
+            }
+            this.onMessage.callListeners(message);
+        }
+    }
+
+    /** @type {Record<number, ((response?: unknown) => void) | undefined>} */
+    const callbackRegistry = {};
+    /** @type {Map<number, import('ebireader-runtime').ChromeMockPort>} */
+    const portRegistry = new Map();
+    /** @type {Map<string, unknown>} */
+    const sessionStorageMap = new Map();
+    let messageId = 0;
+    let callbackId = 0;
+
+    /** @param {() => void} fn */
+    function defer(fn) {
+        if (typeof setTimeout === 'function') {
+            setTimeout(fn, 0);
+        } else {
+            fn();
+        }
+    }
+
+    /**
+     *
+     */
+    function ensureFrameIdentity() {
+        if (!(typeof globals.tabId === 'number' && Number.isFinite(globals.tabId))) {
+            globals.tabId = 1;
+        }
+        if (!(typeof globals.frameId === 'number' && Number.isFinite(globals.frameId))) {
+            let isTop = false;
+            try {
+                isTop = typeof window !== 'undefined' && window.top === window;
+            } catch {
+                isTop = false;
+            }
+            if (isTop) {
+                globals.frameId = 0;
+            } else {
+                const value = (Math.random() * 2147483647) | 0;
+                globals.frameId = value === 0 ? 1 : value;
+            }
+        }
+    }
+
+    /**
+     * @param {number} id
+     * @returns {import('ebireader-runtime').RuntimeMessageSender}
+     */
+    function createSender(id) {
+        if (id === 1) {
+            return /** @type {import('ebireader-runtime').RuntimeMessageSender} */ ({id});
+        }
+        ensureFrameIdentity();
+        return /** @type {import('ebireader-runtime').RuntimeMessageSender} */ ({
+            id,
+            tab: {id: globals.tabId ?? 1},
+            frameId: globals.frameId ?? 0,
+        });
+    }
+
+    /**
+     * @param {unknown} message
+     * @returns {RuntimeMessage}
+     */
+    function normalizeMessage(message) {
+        if (typeof message === 'string') {
+            try {
+                return /** @type {RuntimeMessage} */ (parseJson(message));
+            } catch (error) {
+                log.error(error);
+                return {action: message, params: {}};
+            }
+        }
+        if (typeof message === 'object' && message !== null) {
+            const objectMessage = /** @type {{action?: unknown, params?: unknown}} */ (message);
+            /** @type {RuntimeMessage['params']} */
+            let params = {};
+            if (
+                typeof objectMessage.params === 'object' &&
+                objectMessage.params !== null &&
+                !Array.isArray(objectMessage.params)
+            ) {
+                params = /** @type {RuntimeMessage['params']} */ (objectMessage.params);
+            }
             return {
-                manifest_version: 3,
-                name: 'Yomitan',
-                version: '0.0.0.0',
-                description: 'Japanese dictionary with Anki integration',
-                author: {
-                    email: 'themoeway@googlegroups.com',
-                },
-                icons: {
-                    16: 'images/icon16.png',
-                    19: 'images/icon19.png',
-                    32: 'images/icon32.png',
-                    38: 'images/icon38.png',
-                    48: 'images/icon48.png',
-                    64: 'images/icon64.png',
-                    128: 'images/icon128.png',
-                },
-                action: {
-                    default_icon: {
+                action: typeof objectMessage.action === 'string' ? objectMessage.action : '',
+                params,
+            };
+        }
+        return {
+            action: String(message),
+            params: /** @type {RuntimeMessage['params']} */ ({}),
+        };
+    }
+
+    /**
+     * @param {((response?: unknown) => void) | undefined} callback
+     * @returns {number}
+     */
+    function registerCallback(callback) {
+        const id = messageId++;
+        callbackRegistry[id] = callback;
+        return id;
+    }
+
+    /**
+     * @param {number} id
+     * @param {unknown} response
+     */
+    function flushCallback(id, response) {
+        const callback = callbackRegistry[id];
+        if (typeof callback === 'function') {
+            callback(response);
+        }
+        delete callbackRegistry[id];
+    }
+
+    /**
+     * @param {{[key: string]: unknown} | undefined | null} defaults
+     * @param {{[key: string]: unknown}} output
+     */
+    function fillStorageDefaults(defaults, output) {
+        if (!defaults) {
+            return;
+        }
+        for (const key of Object.keys(defaults)) {
+            const value = nativeStorageLoad(key);
+            output[key] = value ?? defaults[key];
+        }
+    }
+
+    /** @type {import('ebireader-runtime').ChromeMockApi} */
+    const chromeMock = {
+        __yomitanChromeMock: true,
+        tabs: {
+            create(createProperties, callback) {
+                const tab = /** @type {chrome.tabs.Tab} */ ({
+                    id: 1,
+                    url: typeof createProperties?.url === 'string' ? createProperties.url : '',
+                });
+                if (typeof callback === 'function') {
+                    defer(() => callback(tab));
+                    return;
+                }
+                return Promise.resolve(tab);
+            },
+            connect(tabId, connectInfo) {
+                const frameId = typeof connectInfo?.frameId === 'number' ? connectInfo.frameId : 0;
+                const name = typeof connectInfo?.name === 'string' ? connectInfo.name : '';
+                return new Port(name, {tab: {id: tabId}, frameId});
+            },
+        },
+        declarativeNetRequest: {
+            getSessionRules(callback) {
+                if (typeof callback === 'function') {
+                    defer(() => callback([]));
+                    return;
+                }
+                return Promise.resolve([]);
+            },
+            updateSessionRules(_options, callback) {
+                if (typeof callback === 'function') {
+                    defer(callback);
+                    return;
+                }
+                return Promise.resolve();
+            },
+            getDynamicRules(callback) {
+                if (typeof callback === 'function') {
+                    defer(() => callback([]));
+                    return;
+                }
+                return Promise.resolve([]);
+            },
+            updateDynamicRules(_options, callback) {
+                if (typeof callback === 'function') {
+                    defer(callback);
+                    return;
+                }
+                return Promise.resolve();
+            },
+        },
+        scripting: {
+            insertCSS(_details, callback) {
+                if (typeof callback === 'function') {
+                    defer(callback);
+                    return;
+                }
+                return Promise.resolve();
+            },
+            registerContentScripts(_scripts, callback) {
+                if (typeof callback === 'function') {
+                    defer(callback);
+                    return;
+                }
+                return Promise.resolve();
+            },
+            getRegisteredContentScripts(_filter, callback) {
+                if (typeof callback === 'function') {
+                    defer(() => callback([]));
+                    return;
+                }
+                return Promise.resolve([]);
+            },
+            unregisterContentScripts(_filter, callback) {
+                if (typeof callback === 'function') {
+                    defer(callback);
+                    return;
+                }
+                return Promise.resolve();
+            },
+        },
+        runtime: {
+            getPlatformInfo(callback) {
+                const result = /** @type {chrome.runtime.PlatformInfo} */ ({
+                    os: 'android',
+                    arch: 'arm',
+                    nacl_arch: 'arm',
+                });
+                if (typeof callback === 'function') {
+                    defer(() => callback(result));
+                    return;
+                }
+                return Promise.resolve(result);
+            },
+            onMessage: new ChromeEvent(),
+            sendMessage(message, callback) {
+                const modifiedMessage = normalizeMessage(message);
+                modifiedMessage.params.callbackId ??= callbackId++;
+                const id = registerCallback(callback);
+                modifiedMessage.params.messageId = id;
+
+                this.onMessage.callListeners(
+                    modifiedMessage,
+                    createSender(globals.senderContext ?? 1),
+                    /** @param {unknown} response */
+                    (response) => {
+                        flushCallback(id, response);
+                    },
+                );
+            },
+            sendMessageWithSender(message, senderId, callback) {
+                const modifiedMessage = normalizeMessage(message);
+                modifiedMessage.params.callbackId ??= callbackId++;
+                const id = registerCallback(callback);
+                modifiedMessage.params.messageId = id;
+
+                this.onMessage.callListeners(
+                    modifiedMessage,
+                    createSender(senderId),
+                    /** @param {unknown} response */
+                    (response) => {
+                        flushCallback(id, response);
+                    },
+                );
+            },
+            openOptionsPage(callback) {
+                if (typeof callback === 'function') {
+                    defer(callback);
+                    return;
+                }
+                return Promise.resolve();
+            },
+            onInstalled: new ChromeEvent(),
+            onConnect: new ChromeEvent(),
+            connect(name) {
+                const port = new Port(typeof name === 'string' ? name : '', void 0);
+                this.onConnect.callListeners(port);
+                return port;
+            },
+            getURL(url) {
+                const path = (typeof url === 'string' && url.length > 0) ?
+                    (url.startsWith('/') ? url : `/${url}`) :
+                    '/';
+                return `http://127.0.0.1:2453${path}`;
+            },
+            getManifest() {
+                return /** @type {chrome.runtime.Manifest} */ ({
+                    manifest_version: 3,
+                    name: 'Yomitan',
+                    version: '0.0.0.0',
+                    description: 'Japanese dictionary with Anki integration',
+                    author: {email: 'themoeway@googlegroups.com'},
+                    icons: {
                         16: 'images/icon16.png',
                         19: 'images/icon19.png',
                         32: 'images/icon32.png',
@@ -442,299 +466,271 @@ chrome = {
                         64: 'images/icon64.png',
                         128: 'images/icon128.png',
                     },
-                    default_title: 'Yomitan',
-                    default_popup: 'action-popup.html',
-                },
-                background: {
-                    service_worker: 'sw.js',
-                    type: 'module',
-                },
-                content_scripts: [
-                    {
-                        run_at: 'document_idle',
-                        matches: ['http://*/*', 'https://*/*', 'file://*/*'],
-                        match_about_blank: true,
-                        all_frames: true,
-                        js: ['js/app/content-script-wrapper.js'],
-                    },
-                ],
-                minimum_chrome_version: '102.0.0.0',
-                options_ui: {
-                    page: 'settings.html',
-                    open_in_tab: true,
-                },
-                sandbox: {
-                    pages: ['template-renderer.html'],
-                },
-                permissions: [
-                    'storage',
-                    'clipboardWrite',
-                    'unlimitedStorage',
-                    'declarativeNetRequest',
-                    'scripting',
-                    'offscreen',
-                    'contextMenus',
-                ],
-                optional_permissions: ['clipboardRead', 'nativeMessaging'],
-                host_permissions: ['<all_urls>'],
-                commands: {
-                    toggleTextScanning: {
-                        suggested_key: {
-                            default: 'Alt+Delete',
+                    action: {
+                        default_icon: {
+                            16: 'images/icon16.png',
+                            19: 'images/icon19.png',
+                            32: 'images/icon32.png',
+                            38: 'images/icon38.png',
+                            48: 'images/icon48.png',
+                            64: 'images/icon64.png',
+                            128: 'images/icon128.png',
                         },
-                        description: 'Toggle text scanning on/off',
+                        default_title: 'Yomitan',
+                        default_popup: 'action-popup.html',
                     },
-                    openInfoPage: {
-                        description: 'Open the info page',
+                    background: {
+                        service_worker: 'sw.js',
+                        type: 'module',
                     },
-                    openSettingsPage: {
-                        description: 'Open the settings page',
-                    },
-                    openSearchPage: {
-                        suggested_key: {
-                            default: 'Alt+Insert',
+                    content_scripts: [
+                        {
+                            run_at: 'document_idle',
+                            matches: ['http://*/*', 'https://*/*', 'file://*/*'],
+                            match_about_blank: true,
+                            all_frames: true,
+                            js: ['js/app/content-script-wrapper.js'],
                         },
-                        description: 'Open the search page',
+                    ],
+                    minimum_chrome_version: '102.0.0.0',
+                    options_ui: {
+                        page: 'settings.html',
+                        open_in_tab: true,
                     },
-                    openPopupWindow: {
-                        description: 'Open the popup window',
+                    sandbox: {
+                        pages: ['template-renderer.html'],
                     },
-                },
-                web_accessible_resources: [
-                    {
-                        resources: ['popup.html', 'template-renderer.html', 'js/*'],
-                        matches: ['<all_urls>'],
+                    permissions: [
+                        'storage',
+                        'clipboardWrite',
+                        'unlimitedStorage',
+                        'declarativeNetRequest',
+                        'scripting',
+                        'offscreen',
+                        'contextMenus',
+                    ],
+                    optional_permissions: ['clipboardRead', 'nativeMessaging'],
+                    host_permissions: ['<all_urls>'],
+                    commands: {
+                        toggleTextScanning: {
+                            suggested_key: {default: 'Alt+Delete'},
+                            description: 'Toggle text scanning on/off',
+                        },
+                        openInfoPage: {description: 'Open the info page'},
+                        openSettingsPage: {description: 'Open the settings page'},
+                        openSearchPage: {
+                            suggested_key: {default: 'Alt+Insert'},
+                            description: 'Open the search page',
+                        },
+                        openPopupWindow: {description: 'Open the popup window'},
                     },
-                ],
-                content_security_policy: {
-                    extension_pages:
-                        "default-src 'self'; img-src blob: 'self'; style-src 'self' 'unsafe-inline'; media-src *; connect-src *",
-                    sandbox:
-                        "sandbox allow-scripts; default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'unsafe-inline'",
-                },
-            };
+                    web_accessible_resources: [
+                        {
+                            resources: ['popup.html', 'template-renderer.html', 'js/*'],
+                            matches: ['<all_urls>'],
+                        },
+                    ],
+                    content_security_policy: {
+                        extension_pages: "default-src 'self'; img-src blob: 'self'; style-src 'self' 'unsafe-inline'; media-src *; connect-src *",
+                        sandbox: "sandbox allow-scripts; default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'unsafe-inline'",
+                    },
+                });
+            },
         },
-    },
-    /** @type {undefined} */
-    lastError: void 0,
-    PlatformOs: {
-        /**
-         * @returns {string}
-         */
-        get platformOs() {
-            return 'android';
+        lastError: void 0,
+        PlatformOs: {
+            get platformOs() {
+                return 'android';
+            },
         },
-    },
-    permissions: {
-        /** @type {ChromeEvent} */
-        onAdded: new ChromeEvent(null),
-        /** @type {ChromeEvent} */
-        onRemoved: new ChromeEvent(null),
-        /**
-         * @param {Function} callback
-         */
-        getAll(callback) {
-            const permissions = {
-                origins: ['https://www.google.com'],
-            };
-            if (callback) {
-                setTimeout(() => callback(permissions), 0);
-            }
-        },
-    },
-    i18n: {
-        /**
-         * @returns {string}
-         */
-        getUILanguage() {
-            return 'en';
-        },
-    },
-    storage: {
-        session: {
-            /**
-             * @param {string[]|string|{[key: string]: unknown}} keys
-             * @param {(items: {[key: string]: unknown}) => void} [callback]
-             * @returns {Promise<{[key: string]: unknown}>|void}
-             */
-            get(keys, callback) {
-                /** @type {{[key: string]: unknown}} */
-                const out = {};
-
-                const readOne = (key, defaultValue) => {
-                    out[key] = sessionStorageMap.has(key) ? sessionStorageMap.get(key) : defaultValue;
-                };
-
-                if (Array.isArray(keys)) {
-                    for (const key of keys) readOne(key, void 0);
-                } else if (typeof keys === 'string') {
-                    readOne(keys, void 0);
-                } else if (keys && typeof keys === 'object') {
-                    for (const key of Object.keys(keys)) readOne(key, keys[key]);
-                }
-
+        permissions: {
+            onAdded: new ChromeEvent(),
+            onRemoved: new ChromeEvent(),
+            getAll(callback) {
+                const permissions = /** @type {chrome.permissions.Permissions} */ ({
+                    origins: ['https://www.google.com'],
+                });
                 if (typeof callback === 'function') {
-                    defer(() => callback(out));
+                    defer(() => callback(permissions));
                     return;
                 }
-                return Promise.resolve(out);
+                return Promise.resolve(permissions);
             },
-            /**
-             * @param {{[key: string]: unknown}} items
-             * @param {Function} [callback]
-             * @returns {Promise<void>|void}
-             */
-            set(items, callback) {
-                if (items && typeof items === 'object') {
+        },
+        i18n: {
+            getUILanguage() {
+                return 'en';
+            },
+        },
+        storage: {
+            session: {
+                get(keys, callback) {
+                    /** @type {{[key: string]: unknown}} */
+                    const result = {};
+                    if (Array.isArray(keys)) {
+                        for (const key of keys) {
+                            result[key] = sessionStorageMap.get(key);
+                        }
+                    } else if (typeof keys === 'string') {
+                        result[keys] = sessionStorageMap.get(keys);
+                    } else if (keys && typeof keys === 'object') {
+                        for (const key of Object.keys(keys)) {
+                            result[key] = sessionStorageMap.has(key) ? sessionStorageMap.get(key) : keys[key];
+                        }
+                    }
+                    if (typeof callback === 'function') {
+                        defer(() => callback(result));
+                        return;
+                    }
+                    return Promise.resolve(result);
+                },
+                set(items, callback) {
                     for (const [key, value] of Object.entries(items)) {
                         sessionStorageMap.set(key, value);
                     }
-                }
-                if (typeof callback === 'function') {
-                    defer(callback);
-                    return;
-                }
-                return Promise.resolve();
+                    if (typeof callback === 'function') {
+                        defer(callback);
+                        return;
+                    }
+                    return Promise.resolve();
+                },
+                remove(keys, callback) {
+                    if (Array.isArray(keys)) {
+                        for (const key of keys) {
+                            sessionStorageMap.delete(key);
+                        }
+                    } else if (typeof keys === 'string') {
+                        sessionStorageMap.delete(keys);
+                    }
+                    if (typeof callback === 'function') {
+                        defer(callback);
+                        return;
+                    }
+                    return Promise.resolve();
+                },
             },
-            /**
-             * @param {string[]|string} keys
-             * @param {Function} [callback]
-             * @returns {Promise<void>|void}
-             */
-            remove(keys, callback) {
-                if (Array.isArray(keys)) {
-                    for (const key of keys) sessionStorageMap.delete(key);
-                } else if (typeof keys === 'string') {
-                    sessionStorageMap.delete(keys);
-                }
-                if (typeof callback === 'function') {
-                    defer(callback);
-                    return;
-                }
-                return Promise.resolve();
+            local: {
+                get(keys, callback) {
+                    /** @type {{[key: string]: unknown}} */
+                    const result = {};
+                    if (Array.isArray(keys)) {
+                        for (const key of keys) {
+                            result[key] = nativeStorageLoad(key);
+                        }
+                    } else if (typeof keys === 'string') {
+                        result[keys] = nativeStorageLoad(keys);
+                    } else if (keys && typeof keys === 'object') {
+                        fillStorageDefaults(keys, result);
+                    }
+                    if (typeof callback === 'function') {
+                        callback(result);
+                        return;
+                    }
+                    return Promise.resolve(result);
+                },
+                set(items, callback) {
+                    try {
+                        for (const [key, value] of Object.entries(items)) {
+                            nativeStorageSave(key, value);
+                        }
+                        if (typeof callback === 'function') {
+                            callback();
+                            return;
+                        }
+                        return Promise.resolve();
+                    } catch (error) {
+                        log.error(error);
+                        if (typeof callback === 'function') {
+                            callback(error);
+                            return;
+                        }
+                        return Promise.reject(error);
+                    }
+                },
+                remove(keys, callback) {
+                    void keys;
+                    if (typeof callback === 'function') {
+                        callback();
+                        return;
+                    }
+                    return Promise.resolve();
+                },
             },
         },
-        local: {
-            /**
-             * @param {{[key: string]: unknown}} items
-             * @param {Function} callback
-             */
-            set(items, callback) {
-                try {
-                  for (const [key, value] of Object.entries(items)) {
-                    _nativeStorageSave(key, value);
-                  }
-                  if (callback) {
-                    callback();
-                  }
-                } catch (error) {
-                  console.error("Error setting local storage", error);
-                  if (callback) {
-                    callback(error);
-                  }
-                }
-            },
-            /**
-             * @param {string} keys
-             * @param {Function} callback
-             */
-            async get(keys, callback) {
-                try {
-                  let result = {};
-                  if (Array.isArray(keys)) {
-                    for (const key of keys) {
-                      const value = _nativeStorageLoad(key);
-                      result[key] = value;
-                    }
-                  } else if (typeof keys === "string") {
-                    const value = _nativeStorageLoad(keys);
-                    result[keys] = value;
-                  } else if (typeof keys === "object") {
-                    for (const key of Object.keys(keys)) {
-                      const value = _nativeStorageLoad(key);
-                      result[key] = value ?? keys[key];
-                    }
-                  }
-                  callback(result);
-                } catch (error) {
-                  console.error("Error in mock chrome.storage.local.get:", error);
-                  callback({});
-                }
-            },
-            /**
-             * @param {string} key
-             */
-            remove(key) {
-            },
-        },
-    },
-};
+    };
 
-globalThis.chrome = chrome;
+    chrome = chromeMock;
+    globals.chrome = chrome;
 
-// Native Port plumbing:
-// - Native sends `{action:'__portConnect', params:{portId,name}}` to create a Port and trigger onConnect.
-// - Native sends `{action:'__portDeliver', params:{portId,message}}` to deliver to port.onMessage.
-// - This side sends `{action:'__portPostMessage', params:{portId,message}}` when Port.postMessage is called.
-// - This side sends `{action:'__portDisconnect', params:{portId}}` when Port.disconnect is called.
-chrome.runtime.onMessage.addListener((message) => {
-    if (!message || typeof message !== 'object') { return false; }
-    const {action, params} = message;
-    if (action === '__portConnect') {
-        const portId = params && typeof params.portId === 'number' ? params.portId : null;
-        const name = params && typeof params.name === 'string' ? params.name : '';
-        if (portId === null) { return true; }
-        const port = new Port(name, params && params.sender ? params.sender : void 0);
-        port.__portId = portId;
-        portRegistry.set(portId, port);
-        chrome.runtime.onConnect.callListeners(port);
-        return true;
-    }
-    if (action === '__portDeliver') {
-        const portId = params && typeof params.portId === 'number' ? params.portId : null;
-        if (portId === null) { return true; }
-        const port = portRegistry.get(portId);
-        if (port) {
-            port.onMessage.callListeners(params.message);
+    chrome.runtime.onMessage.addListener((message) => {
+        if (!message || typeof message !== 'object') {
+            return false;
         }
-        return true;
-    }
-    if (action === '__portDisconnectDeliver') {
-        const portId = params && typeof params.portId === 'number' ? params.portId : null;
-        if (portId === null) { return true; }
-        const port = portRegistry.get(portId);
-        if (port) {
-            portRegistry.delete(portId);
-            port.onDisconnect.callListeners(port);
+
+        const {action, params} = /** @type {{action?: unknown, params?: {[key: string]: unknown}}} */ (message);
+
+        if (action === '__portConnect') {
+            const portId = typeof params?.portId === 'number' ? params.portId : null;
+            if (portId === null) {
+                return true;
+            }
+            const name = typeof params?.name === 'string' ? params.name : '';
+            const port = new Port(name, params?.sender);
+            port[PORT_ID_KEY] = portId;
+            portRegistry.set(portId, port);
+            chrome.runtime.onConnect.callListeners(port);
+            return true;
         }
-        return true;
-    }
-    return false;
-});
 
-CrossFrameAPI = class CrossFrameAPI {
-    /**
-     * @param {unknown} api
-     * @param {number} tabId
-     * @param {number} frameId
-     */
-    constructor(api, tabId, frameId) {
-        /** @type {unknown} */
-        this.api = api;
-        /** @type {number} */
-        this.tabId = tabId;
-        /** @type {number} */
-        this.frameId = frameId;
-    }
+        if (action === '__portDeliver') {
+            const portId = typeof params?.portId === 'number' ? params.portId : null;
+            if (portId === null) {
+                return true;
+            }
+            portRegistry.get(portId)?.onMessage.callListeners(params?.message);
+            return true;
+        }
 
-    /**
-     * Prepares the API
-     */
-    prepare() {
-    }
+        if (action === '__portDisconnectDeliver') {
+            const portId = typeof params?.portId === 'number' ? params.portId : null;
+            if (portId === null) {
+                return true;
+            }
+            const port = portRegistry.get(portId);
+            if (port) {
+                portRegistry.delete(portId);
+                port.onDisconnect.callListeners(port);
+            }
+            return true;
+        }
+
+        return false;
+    });
+
+    CrossFrameAPI = class ChromeMockCrossFrameAPI {
+        /**
+         * @param {unknown} api
+         * @param {number} tabId
+         * @param {number} frameId
+         */
+        constructor(api, tabId, frameId) {
+            /** @type {unknown} */
+            this.api = api;
+            /** @type {number} */
+            this.tabId = tabId;
+            /** @type {number} */
+            this.frameId = frameId;
+        }
+
+        /**
+         *
+         */
+        prepare() {}
+    };
+
+    globals.CrossFrameAPI = CrossFrameAPI;
 }
 
-globalThis.CrossFrameAPI = CrossFrameAPI;
-}
+const exportedChrome = /** @type {typeof globalThis.chrome} */ (/** @type {unknown} */ (chrome));
 
-export {chrome, CrossFrameAPI};
+export {exportedChrome as chrome, CrossFrameAPI};

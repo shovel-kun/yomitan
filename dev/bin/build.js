@@ -192,7 +192,7 @@ async function build(buildDir, extDir, manifestUtil, variantNames, manifestPath,
             }
             const fileNameSafe = path.basename(outputFileName);
             const fullFileName = path.join(buildDir, fileNameSafe);
-            
+
             if (!dryRun) {
                 fs.writeFileSync(manifestPath, ManifestUtil.createManifestString(modifiedManifest).replace('$YOMITAN_VERSION', yomitanVersion));
             }
@@ -212,10 +212,10 @@ async function build(buildDir, extDir, manifestUtil, variantNames, manifestPath,
                 if (!dryRun) {
                     // Ensure target directory exists
                     if (!fs.existsSync(fullFileName)) {
-                        fs.mkdirSync(fullFileName, { recursive: true });
+                        fs.mkdirSync(fullFileName, {recursive: true});
                     }
                     // Copy all files
-                    fs.cpSync(extDir, fullFileName, { recursive: true, force: true });
+                    fs.cpSync(extDir, fullFileName, {recursive: true, force: true});
                 }
             }
         }

@@ -25,10 +25,9 @@ import {safePerformance} from '../core/safe-performance.js';
 import {deepEqual} from '../core/utilities.js';
 import {addFullscreenChangeEventListener, computeZoomScale, convertRectZoomCoordinates, getFullscreenElement} from '../dom/document-util.js';
 import {loadStyle} from '../dom/style-util.js';
+import {sendDisplayPopupPosition, waitForPopupReady} from '../ebireader/host-api.js';
 import {checkPopupPreviewURL} from '../pages/settings/popup-preview-controller.js';
 import {ThemeController} from './theme-controller.js';
-import {deferPromise} from '../core/utilities.js';
-import {createApiMap, invokeApiMapHandler} from '../core/api-map.js';
 import {chrome} from '../chrome-mock.js';
 
 /**
@@ -571,25 +570,8 @@ export class Popup extends EventDispatcher {
         // this._frameClient = frameClient;
         // await frameClient.connect(this._frame, this._targetOrigin, this._frameId, setupFrame);
         // this._frameConnected = true;
-
-
-        // NOTE: We create our custom handler for popupReady
-        async function connectPopup() {
-          const { promise, resolve } = /** @type {import('core').DeferredPromiseDetails<void>} */ (deferPromise());
-          /** @type {import('application').ApiMap} */
-          const apiMap = createApiMap([['popupReady', () => { resolve(); }]]); /** @type {import('extension').ChromeRuntimeOnMessageCallback<import('application').ApiMessageAny>} */
-          const onMessage = ({ action, params }, _sender, callback) => invokeApiMapHandler(apiMap, action, params, [], callback);
-	          chrome.runtime.onMessage.addListener(onMessage);
-	          try {
-	            chrome.runtime.sendMessage({ action: 'popupConnected' });
-	            await promise;
-	          } finally {
-	            chrome.runtime.onMessage.removeListener(onMessage);
-	          }
-	        }
-	
-	        await connectPopup();
-	        this._frameConnected = true;
+        await waitForPopupReady(chrome.runtime);
+        this._frameConnected = true;
 
         // Reattach mouse event listeners after frame injection
         const boundMouseOver = this._onFrameMouseOver.bind(this);
@@ -731,8 +713,7 @@ export class Popup extends EventDispatcher {
         const viewport = this._getViewport(this._scaleRelativeToVisualViewport);
         let {left, top, width, height, after, below} = this._getPosition(sourceRects, writingMode, viewport);
 
-        // NOTE: We use our own handler for passing popup position   to RN
-        this._invokeSafe('displayPopupPosition', {
+        sendDisplayPopupPosition(chrome.runtime, {
             viewport,
             popupPosition: {
                 left,
@@ -836,11 +817,11 @@ export class Popup extends EventDispatcher {
         //     'displayPopupMessage1',
         //     /** @type {import('display').DirectApiFrameClientMessageAny} */ (wrappedMessage),
         // ));
-        
+
         // NOTE: Use our chrome mock for handling messages
         return chrome.runtime.sendMessage({
-          action: 'displayPopupMessage1',
-          params: message,
+            action: 'displayPopupMessage1',
+            params: message,
         });
     }
 

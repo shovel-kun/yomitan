@@ -70,7 +70,7 @@ export class Display extends EventDispatcher {
         /** @type {HTMLElement[]} */
         this._dictionaryEntryNodes = [];
         /** @type {import('settings').OptionsContext} */
-        this._optionsContext = {current: true, depth: 0, url: window.location.href};
+        this._optionsContext = {depth: 0, url: window.location.href};
         /** @type {string} */
         this._optionsContextKey = this._serializeOptionsContext(this._optionsContext);
         /** @type {?import('settings').ProfileOptions} */
@@ -240,13 +240,16 @@ export class Display extends EventDispatcher {
         this.registerWindowMessageHandlers([
             ['displayExtensionUnloaded', this._onMessageExtensionUnloaded.bind(this)],
         ]);
-        this.apiMap = createApiMap([
-          // In our WebView-native setup, `displayPopupMessage1` can arrive as an already-unwrapped
-          // direct API message ({action, params}) from the content script.
-          // Keep the original authenticated path as a fallback.
-          ['displayPopupMessage1', this._onDisplayPopupMessage1.bind(this)],
-          ['displayPopupMessage2', this._onDisplayPopupMessage2.bind(this)],
-        ]);
+        /** Popup-specific cross-frame handlers. @type {import('cross-frame-api').ApiMapInit} */
+        const popupApiMapInit = [
+            // In our WebView-native setup, `displayPopupMessage1` can arrive as an already-unwrapped
+            // direct API message ({action, params}) from the content script.
+            // Keep the original authenticated path as a fallback.
+            ['displayPopupMessage1', this._onDisplayPopupMessage1.bind(this)],
+            ['displayPopupMessage2', this._onDisplayPopupMessage2.bind(this)],
+        ];
+        /** @type {import('cross-frame-api').ApiMap} */
+        this.apiMap = createApiMap(popupApiMapInit);
         /* eslint-enable @stylistic/no-multi-spaces */
     }
 
@@ -370,7 +373,11 @@ export class Display extends EventDispatcher {
         //     ['displayPopupMessage2', this._onDisplayPopupMessage2.bind(this)],
         // ]);
 
-        globalThis.chrome.runtime.onMessage.addListener((message) => {
+        /**
+         * @param {import('cross-frame-api').ApiMessageAny} message
+         * @returns {boolean}
+         */
+        const onRuntimeMessage = (message) => {
             invokeApiMapHandler(
                 this.apiMap,
                 message.action,
@@ -394,7 +401,8 @@ export class Display extends EventDispatcher {
                 },
             );
             return true;
-        });
+        };
+        globalThis.chrome.runtime.onMessage.addListener(onRuntimeMessage);
         window.addEventListener('message', this._onWindowMessage.bind(this), false);
 
         if (this._pageType === 'popup' && documentElement !== null) {
@@ -805,11 +813,11 @@ export class Display extends EventDispatcher {
             message !== null &&
             typeof /** @type {any} */ (message).action === 'string'
         ) {
-            return this._onDisplayPopupMessage2(/** @type {import('display').DirectApiMessageAny} */ (message));
+            return this._onDisplayPopupMessage2(/** @type {import('display').DirectApiMessageAny} */ (/** @type {unknown} */ (message)));
         }
 
         /** @type {import('display').DirectApiMessageAny} */
-        const messageInner = this._authenticateMessageData(message);
+        const messageInner = /** @type {import('display').DirectApiMessageAny} */ (this._authenticateMessageData(message));
         return await this._onDisplayPopupMessage2(messageInner);
     }
 
@@ -844,7 +852,7 @@ export class Display extends EventDispatcher {
         /** @type {import('display').WindowApiMessageAny} */
         let data2;
         try {
-            data2 = this._authenticateMessageData(data);
+            data2 = /** @type {import('display').WindowApiMessageAny} */ (this._authenticateMessageData(data));
         } catch (e) {
             return;
         }
@@ -904,9 +912,8 @@ export class Display extends EventDispatcher {
     // Private
 
     /**
-     * @template [T=unknown]
      * @param {import('frame-client').Message<unknown>} message
-     * @returns {T}
+     * @returns {unknown}
      * @throws {Error}
      */
     _authenticateMessageData(message) {
@@ -918,7 +925,7 @@ export class Display extends EventDispatcher {
         // return /** @type {import('frame-client').Message<T>} */ (message).data;
 
         // NOTE: We don't have data property in custom message
-        return /** @type {import('frame-client').Message<T>} */ (message);
+        return /** @type {unknown} */ (message);
     }
 
     /** */

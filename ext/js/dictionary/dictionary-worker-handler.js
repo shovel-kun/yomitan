@@ -17,18 +17,22 @@
  */
 
 import {ExtensionError} from '../core/extension-error.js';
+import {parseJson} from '../core/json.js';
 import {DictionaryDatabase} from './dictionary-database.js';
 import {DictionaryImporter} from './dictionary-importer.js';
 import {DictionaryWorkerMediaLoader} from './dictionary-worker-media-loader.js';
 
 const NATIVE_DICTIONARY_IMPORT_ERROR_PREFIX = '__NATIVE_DICTIONARY_IMPORT_ERROR__:';
+/** @type {typeof globalThis & import('ebireader-runtime').EmbeddedGlobals} */
+const globals = /** @type {typeof globalThis & import('ebireader-runtime').EmbeddedGlobals} */ (globalThis);
 
 export class DictionaryWorkerHandler {
     constructor() {
         /** @type {DictionaryWorkerMediaLoader} */
         this._mediaLoader = new DictionaryWorkerMediaLoader();
-        /** @type {Map<string, Set<Function>>} */
+        /** @type {Map<string, Set<import('dictionary-worker-handler').EventListener>>} */
         this._listeners = new Map();
+        /** @type {import('dictionary-worker-handler').EventListener} */
         this._messageHandler = this._onMessage.bind(this);
     }
 
@@ -39,43 +43,45 @@ export class DictionaryWorkerHandler {
 
     /**
      * @param {string} type
-     * @param {Function} listener
+     * @param {import('dictionary-worker-handler').EventListener} listener
      */
     addEventListener(type, listener) {
         if (!this._listeners.has(type)) {
             this._listeners.set(type, new Set());
         }
-        this._listeners.get(type).add(listener);
+        this._listeners.get(type)?.add(listener);
     }
 
     /**
      * @param {string} type
-     * @param {Function} listener
+     * @param {import('dictionary-worker-handler').EventListener} listener
      */
     removeEventListener(type, listener) {
         if (this._listeners.has(type)) {
             const listeners = this._listeners.get(type);
-            listeners.delete(listener);
-            if (listeners.size === 0) {
+            listeners?.delete(listener);
+            if (listeners && listeners.size === 0) {
                 this._listeners.delete(type);
             }
         }
     }
 
     /**
-     * @param {Object} message
+     * @param {import('dictionary-worker-handler').Message} message
+     * @param {Transferable[]} [_transfer]
      */
-    postMessage(message) {
+    postMessage(message, _transfer) {
         this._dispatchEvent({type: 'message', data: message});
     }
 
+    /** */
     terminate() {
         this.removeEventListener('message', this._messageHandler);
         this._listeners.clear();
     }
 
     /**
-     * @param {Object} event
+     * @param {import('dictionary-worker-handler').MessageEventLike<import('dictionary-worker-handler').Message>} event
      */
     _dispatchEvent(event) {
         const listeners = this._listeners.get(event.type);
@@ -84,6 +90,7 @@ export class DictionaryWorkerHandler {
                 try {
                     listener(event);
                 } catch (e) {
+                    // eslint-disable-next-line no-console
                     console.error('Error in event listener:', e);
                 }
             }
@@ -93,11 +100,11 @@ export class DictionaryWorkerHandler {
     // Private
 
     /**
-    * @param {import('dictionary-worker-handler').Message} message
-    */
+     * @param {import('dictionary-worker-handler').MessageEventLike<import('dictionary-worker-handler').Message>} message
+     */
     _onMessage(message) {
         if (message.type === 'message') {
-            const { action, params } = message.data;
+            const {action, params} = message.data;
             switch (action) {
                 case 'importDictionary':
                     void this._onMessageWithProgress(params, this._importDictionary.bind(this));
@@ -144,12 +151,17 @@ export class DictionaryWorkerHandler {
      */
     async _importDictionary({details, archiveContent}, onProgress) {
         // Prefer native Kotlin importer when running in the embedded QuickJS backend.
-        if (typeof globalThis._nativeDictionaryImport === 'function') {
-            const text = globalThis._nativeDictionaryImport(String(archiveContent), JSON.stringify(details));
+        // eslint-disable-next-line no-underscore-dangle
+        const nativeDictionaryImport = globals._nativeDictionaryImport;
+        if (typeof nativeDictionaryImport === 'function') {
+            const archiveText = typeof archiveContent === 'string' ? archiveContent : '';
+            const text = nativeDictionaryImport(archiveText, JSON.stringify(details));
             if (typeof text === 'string' && text.startsWith(NATIVE_DICTIONARY_IMPORT_ERROR_PREFIX)) {
                 throw new Error(text.slice(NATIVE_DICTIONARY_IMPORT_ERROR_PREFIX.length).trim());
             }
-            const payload = (typeof text === 'string' && text.length > 0) ? JSON.parse(text) : null;
+            const payload = /** @type {{errors?: unknown[], result?: import('dictionary-importer').Summary | null} | null} */ (
+                typeof text === 'string' && text.length > 0 ? parseJson(text) : null
+            );
             const errors = Array.isArray(payload?.errors) ? payload.errors : [];
             const result = payload?.result ?? null;
             return {
@@ -161,7 +173,8 @@ export class DictionaryWorkerHandler {
         const dictionaryDatabase = await this._getPreparedDictionaryDatabase();
         try {
             const dictionaryImporter = new DictionaryImporter(this._mediaLoader, onProgress);
-            const {result, errors} = await dictionaryImporter.importDictionary(dictionaryDatabase, archiveContent, details);
+            const archiveUri = typeof archiveContent === 'string' ? archiveContent : '';
+            const {result, errors} = await dictionaryImporter.importDictionary(dictionaryDatabase, archiveUri, details);
             return {
                 result,
                 errors: errors.map((error) => ExtensionError.serialize(error)),

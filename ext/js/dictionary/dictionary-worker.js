@@ -26,10 +26,10 @@ export class DictionaryWorker {
     }
 
     /**
-     * @param {ArrayBuffer} archiveContent
+     * @param {ArrayBuffer|string} archiveContent
      * @param {import('dictionary-importer').ImportDetails} details
      * @param {?import('dictionary-worker').ImportProgressCallback} onProgress
-     * @returns {Promise<import('dictionary-importer').ImportResult>}
+     * @returns {Promise<import('dictionary-worker').MessageCompleteResultSerialized>}
      */
     importDictionary(archiveContent, details, onProgress) {
         return this._invoke(
@@ -62,46 +62,60 @@ export class DictionaryWorker {
     // Private
 
     /**
-     * @template [TParams=import('core').SerializableObject]
+     * @template [TParams=import('dictionary-worker-handler').ImportDictionaryMessageParams|import('dictionary-worker-handler').DeleteDictionaryMessageParams|import('dictionary-worker-handler').GetDictionaryCountsMessageParams]
      * @template [TResponseRaw=unknown]
      * @template [TResponse=unknown]
-     * @param {string} action
+     * @param {'importDictionary' | 'deleteDictionary' | 'getDictionaryCounts'} action
      * @param {TParams} params
      * @param {Transferable[]} transfer
      * @param {?(arg: import('core').SafeAny) => void} onProgress
      * @param {?(result: TResponseRaw) => TResponse} formatResult
      */
     _invoke(action, params, transfer, onProgress, formatResult) {
-        return new Promise(async (resolve, reject) => {
-            const senderContext =
-                (typeof globalThis !== 'undefined' && typeof globalThis.senderContext !== 'undefined') ? globalThis.senderContext :
-                (typeof global !== 'undefined' && typeof global.senderContext !== 'undefined') ? global.senderContext :
-                void 0;
+        return new Promise((resolve, reject) => {
+            void (async () => {
+                let senderContext;
+                const globalThisSenderContext = typeof globalThis !== 'undefined' ?
+                    /** @type {{senderContext?: number}} */ (/** @type {unknown} */ (globalThis)).senderContext :
+                    void 0;
+                const globalSenderContext = typeof global !== 'undefined' ?
+                    /** @type {{senderContext?: number}} */ (/** @type {unknown} */ (global)).senderContext :
+                    void 0;
+                if (typeof globalThisSenderContext !== 'undefined') {
+                    senderContext = globalThisSenderContext;
+                } else if (typeof globalSenderContext !== 'undefined') {
+                    senderContext = globalSenderContext;
+                } else {
+                    senderContext = void 0;
+                }
 
-            if (senderContext === 1) {
-                const {DictionaryWorkerHandler} = await import('./dictionary-worker-handler.js');
-                const worker = new DictionaryWorkerHandler();
-                worker.prepare();
-                /** @type {import('dictionary-worker').InvokeDetails<TResponseRaw, TResponse>} */
-                const details = {
-                    complete: false,
-                    worker,
-                    resolve,
-                    reject,
-                    onMessage: null,
-                    onProgress,
-                    formatResult,
-                };
-                // Ugly typecast below due to not being able to explicitly state the template types
-                /** @type {(event: MessageEvent<import('dictionary-worker').MessageData<TResponseRaw>>) => void} */
-                const onMessage = /** @type {(details: import('dictionary-worker').InvokeDetails<TResponseRaw, TResponse>, event: MessageEvent<import('dictionary-worker').MessageData<TResponseRaw>>) => void} */ (this._onMessage).bind(this, details);
-                details.onMessage = onMessage;
-                worker.addEventListener('message', onMessage);
-                worker.postMessage({action, params});
-                // worker.postMessage({action, params}, transfer);
-            } else {
-                reject(new Error(`DictionaryWorker unavailable (senderContext=${String(senderContext)})`));
-            }
+                if (senderContext === 1) {
+                    const {DictionaryWorkerHandler} = await import('./dictionary-worker-handler.js');
+                    const worker = new DictionaryWorkerHandler();
+                    worker.prepare();
+                    /** @type {import('dictionary-worker').InvokeDetails<TResponseRaw, TResponse>} */
+                    const details = {
+                        complete: false,
+                        worker,
+                        resolve,
+                        reject,
+                        onMessage: null,
+                        onProgress,
+                        formatResult,
+                    };
+                    // Ugly typecast below due to not being able to explicitly state the template types
+                    /** @type {(event: import('dictionary-worker-handler').MessageEventLike<import('dictionary-worker').MessageData<TResponseRaw>>) => void} */
+                    const onMessage = /** @type {(details: import('dictionary-worker').InvokeDetails<TResponseRaw, TResponse>, event: import('dictionary-worker-handler').MessageEventLike<import('dictionary-worker').MessageData<TResponseRaw>>) => void} */ (this._onMessage).bind(this, details);
+                    details.onMessage = onMessage;
+                    worker.addEventListener('message', /** @type {import('dictionary-worker-handler').EventListener} */ (/** @type {unknown} */ (onMessage)));
+                    worker.postMessage(
+                        /** @type {import('dictionary-worker-handler').Message} */ (/** @type {unknown} */ ({action, params})),
+                    );
+                    // worker.postMessage({action, params}, transfer);
+                } else {
+                    reject(new Error(`DictionaryWorker unavailable (senderContext=${String(senderContext)})`));
+                }
+            })();
         });
     }
 
@@ -109,7 +123,7 @@ export class DictionaryWorker {
      * @template [TResponseRaw=unknown]
      * @template [TResponse=unknown]
      * @param {import('dictionary-worker').InvokeDetails<TResponseRaw, TResponse>} details
-     * @param {MessageEvent<import('dictionary-worker').MessageData<TResponseRaw>>} event
+     * @param {import('dictionary-worker-handler').MessageEventLike<import('dictionary-worker').MessageData<TResponseRaw>>} event
      */
     _onMessage(details, event) {
         if (details.complete) { return; }
@@ -126,13 +140,13 @@ export class DictionaryWorker {
                     details.onMessage = null;
                     details.onProgress = null;
                     details.formatResult = null;
-                    worker.removeEventListener('message', onMessage);
+                    worker.removeEventListener('message', /** @type {import('dictionary-worker-handler').EventListener} */ (/** @type {unknown} */ (onMessage)));
                     worker.terminate();
                     this._onMessageComplete(params, resolve, reject, formatResult);
                 }
                 break;
             case 'progress':
-                this._onMessageProgress(params, details.onProgress);
+                this._onMessageProgress(params);
                 break;
             case 'getImageDetails':
                 {
@@ -178,9 +192,8 @@ export class DictionaryWorker {
 
     /**
      * @param {import('dictionary-worker').MessageProgressParams} params
-     * @param {?(...args: unknown[]) => void} onProgress
      */
-    _onMessageProgress(params, onProgress) {
+    _onMessageProgress(params) {
         const {args} = params;
         // Progress needs to be streamed to the WebView. In the embedded QuickJS backend, we emit it
         // through the native bridge by calling `returns(...)`, which Kotlin forwards to active
@@ -189,12 +202,12 @@ export class DictionaryWorker {
             globalThis.returns(JSON.stringify({message: {action: 'progress', params: args}, sender: {id: 1}}));
             return;
         }
-        chrome.runtime.sendMessage({action: 'progress', params: args});
+        void chrome.runtime.sendMessage({action: 'progress', params: args});
     }
 
     /**
      * @param {import('dictionary-worker').MessageGetImageDetailsParams} params
-     * @param {Worker} worker
+     * @param {import('dictionary-worker').DictionaryWorkerLike} worker
      */
     async _onMessageGetImageDetails(params, worker) {
         const {id, content, mediaType} = params;
@@ -219,7 +232,7 @@ export class DictionaryWorker {
         return {
             result,
             // Don't deserialize errors because we have to send them over webview bridge
-            errors
+            errors,
         };
     }
 }

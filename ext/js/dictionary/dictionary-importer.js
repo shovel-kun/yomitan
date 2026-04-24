@@ -34,10 +34,10 @@ const ajvSchemas = /** @type {import('dictionary-importer').CompiledSchemaValida
 /**
  * Native zip API (provided by the KMP host via QuickJS bindings).
  * @typedef {{
- *  _nativeZipListEntries: (zipUriOrPath: string) => string,
- *  _nativeZipReadEntryText: (zipUriOrPath: string, entryName: string) => string,
- *  _nativeZipReadEntryBase64: (zipUriOrPath: string, entryName: string) => string,
- *  _nativeZipGetImageSize: (zipUriOrPath: string, entryName: string) => string
+ *  listEntries: (zipUriOrPath: string) => string,
+ *  readEntryText: (zipUriOrPath: string, entryName: string) => string,
+ *  readEntryBase64: (zipUriOrPath: string, entryName: string) => string,
+ *  getImageSize: (zipUriOrPath: string, entryName: string) => string
  * }} NativeZipApi
  */
 
@@ -45,25 +45,19 @@ const NATIVE_ZIP_ERROR_PREFIX = '__NATIVE_ZIP_ERROR__:';
 
 /**
  * @returns {NativeZipApi}
+ * @throws {Error}
  */
 function getNativeZip() {
-    const api = /** @type {Partial<NativeZipApi>} */ (/** @type {unknown} */ (globalThis));
-    if (
-        typeof api._nativeZipListEntries !== 'function' ||
-        typeof api._nativeZipReadEntryText !== 'function' ||
-        typeof api._nativeZipReadEntryBase64 !== 'function' ||
-        typeof api._nativeZipGetImageSize !== 'function'
-    ) {
-        throw new Error('Native zip bindings not available');
-    }
+    const api = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (globalThis));
 
     /**
-     * @template {(...args: any[]) => string} T
+     * @template {(...args: unknown[]) => string} T
      * @param {T} fn
      * @returns {T}
      */
     const wrap = (fn) => /** @type {T} */ ((...args) => {
-        const result = fn(...args);
+        const wrappedArgs = /** @type {Parameters<T>} */ (args);
+        const result = Reflect.apply(fn, void 0, wrappedArgs);
         if (typeof result === 'string' && result.startsWith(NATIVE_ZIP_ERROR_PREFIX)) {
             const message = result.slice(NATIVE_ZIP_ERROR_PREFIX.length).trim();
             throw new Error(message.length > 0 ? message : 'Native zip error');
@@ -71,14 +65,26 @@ function getNativeZip() {
         return result;
     });
 
-    /** @type {NativeZipApi} */
-    const wrappedApi = {
-        _nativeZipListEntries: wrap(api._nativeZipListEntries.bind(api)),
-        _nativeZipReadEntryText: wrap(api._nativeZipReadEntryText.bind(api)),
-        _nativeZipReadEntryBase64: wrap(api._nativeZipReadEntryBase64.bind(api)),
-        _nativeZipGetImageSize: wrap(api._nativeZipGetImageSize.bind(api)),
+    /**
+     * @param {string} name
+     * @returns {(...args: unknown[]) => string}
+     * @throws {Error}
+     */
+    const getHostFunction = (name) => {
+        const value = api[name];
+        if (typeof value !== 'function') {
+            throw new Error('Native zip bindings not available');
+        }
+        return /** @type {(...args: unknown[]) => string} */ (value);
     };
-    return wrappedApi;
+
+    /** @type {NativeZipApi} */
+    return {
+        listEntries: wrap(getHostFunction('_nativeZipListEntries').bind(api)),
+        readEntryText: wrap(getHostFunction('_nativeZipReadEntryText').bind(api)),
+        readEntryBase64: wrap(getHostFunction('_nativeZipReadEntryBase64').bind(api)),
+        getImageSize: wrap(getHostFunction('_nativeZipGetImageSize').bind(api)),
+    };
 }
 
 /**
@@ -89,7 +95,7 @@ function getNativeZip() {
  */
 function safeJsonParse(text, fallback) {
     try {
-        return /** @type {T} */ (JSON.parse(text));
+        return /** @type {T} */ (parseJson(text));
     } catch {
         return fallback;
     }
@@ -109,6 +115,8 @@ export class DictionaryImporter {
         this._onProgress = typeof onProgress === 'function' ? onProgress : () => {};
         /** @type {import('dictionary-importer').ProgressData} */
         this._progressData = this._createProgressData();
+        /** @type {string} */
+        this._archiveUri = '';
     }
 
     /**
@@ -133,352 +141,338 @@ export class DictionaryImporter {
 
         try {
         // Read archive
-        const fileMap = await this._getFilesFromArchive(archiveUri);
-        const index = await this._readAndValidateIndex(fileMap);
+            const fileMap = await this._getFilesFromArchive(archiveUri);
+            const index = await this._readAndValidateIndex(fileMap);
 
-        const dictionaryTitle = index.title;
-        const version = /** @type {import('dictionary-data').IndexVersion} */ (index.version);
+            const dictionaryTitle = index.title;
+            const version = /** @type {import('dictionary-data').IndexVersion} */ (index.version);
 
-        // Verify database is not already imported
-        console.log('Verifying database is not already imported');
-        if (await dictionaryDatabase.dictionaryExists(dictionaryTitle)) {
-            return {
-                errors: [new Error(`Dictionary ${dictionaryTitle} is already imported, skipped it.`)],
-                result: null,
-            };
-        }
-
-        // Load schemas
-        console.log('Loading schemas');
-        this._progressNextStep(0);
-        const dataBankSchemas = this._getDataBankSchemas(version);
-
-        // Files
-        console.log('Getting files');
-        /** @type {import('dictionary-importer').QueryDetails} */
-        const queryDetails = [
-            ['termFiles', /^term_bank_(\d+)\.json$/],
-            ['termMetaFiles', /^term_meta_bank_(\d+)\.json$/],
-            ['kanjiFiles', /^kanji_bank_(\d+)\.json$/],
-            ['kanjiMetaFiles', /^kanji_meta_bank_(\d+)\.json$/],
-            ['tagFiles', /^tag_bank_(\d+)\.json$/],
-        ];
-        const {termFiles, termMetaFiles, kanjiFiles, kanjiMetaFiles, tagFiles} = Object.fromEntries(this._getArchiveFiles(fileMap, queryDetails));
-
-        // We stream-convert and bulk-insert in chunks to avoid retaining huge in-memory arrays
-        // (QuickJS OOMs on large dictionaries when building full term/kanji lists).
-        const prefixWildcardsSupported = !!details.prefixWildcardsSupported;
-
-        /** @type {Error[]} */
-        const errors = [];
-        const maxTransactionLength = 2000;
-
-        /** @type {Map<string, import('dictionary-database').MediaDataArrayBufferContent>} */
-        const media = new Map();
-        /** @type {import('dictionary-importer').ImportRequirementContext} */
-        const eagerContext = {fileMap, media};
-
-        /** @type {Map<string, number>} */
-        const termMetaCountsByMode = new Map();
-        /** @type {Map<string, number>} */
-        const kanjiMetaCountsByMode = new Map();
-        let termCount = 0;
-        let kanjiCount = 0;
-        let tagCount = 0;
-
-        /**
-         * @template {import('dictionary-database').ObjectStoreName} T
-         * @param {T} objectStoreName
-         * @param {import('dictionary-database').ObjectStoreData<T>[]} batch
-         */
-        const bulkAddBatch = async (objectStoreName, batch) => {
-            if (batch.length === 0) { return; }
-            try {
-                await dictionaryDatabase.bulkAdd(objectStoreName, batch, 0, batch.length);
-            } catch (e) {
-                errors.push(toError(e));
-            }
-        };
-
-        /**
-         * @param {import('dictionary-importer').CompiledSchemaName} schemaName
-         * @param {string} fileName
-         * @returns {unknown}
-         */
-        const readAndParseJsonFile = (schemaName, fileName) => {
-            let contentText = getNativeZip()._nativeZipReadEntryText(this._archiveUri, fileName);
-            let parsed;
-            try {
-                parsed = parseJson(contentText);
-            } catch (error) {
-                if (error instanceof Error) {
-                    throw new Error(error.message + ` in '${fileName}'`);
-                }
-                throw error;
-            } finally {
-                // Reduce peak live memory.
-                contentText = '';
-            }
-
-            const schema = ajvSchemas[schemaName];
-            if (!schema(parsed)) {
-                throw this._formatAjvSchemaError(schema, fileName);
-            }
-            return parsed;
-        };
-
-        /**
-         * @param {import('dictionary-database').DatabaseTermEntry} entry
-         */
-        const finalizeTermEntry = async (entry) => {
-            if (prefixWildcardsSupported) {
-                entry.expressionReverse = stringReverse(entry.expression);
-                entry.readingReverse = stringReverse(entry.reading);
-            }
-
-            const glossaryList = entry.glossary;
-            for (let j = 0, jj = glossaryList.length; j < jj; ++j) {
-                const glossary = glossaryList[j];
-                if (typeof glossary !== 'object' || glossary === null || Array.isArray(glossary)) { continue; }
-                glossaryList[j] = await this._formatDictionaryTermGlossaryObjectEager(eagerContext, glossary, entry);
-            }
-        };
-
-        // Load data (streamed)
-        console.log('Loading data');
-        const totalStart = performance.now();
-        this._progressNextStep(termFiles.length + termMetaFiles.length + kanjiFiles.length + kanjiMetaFiles.length + tagFiles.length);
-
-        console.log('Importing term bank');
-        {
-            /** @type {import('dictionary-database').DatabaseTermEntry[]} */
-            let batch = [];
-            for (const file of termFiles) {
-                const fileName = file.filename;
-                const parsed = readAndParseJsonFile(dataBankSchemas[0], fileName);
-                this._progressData.index += 1;
-                this._progress();
-
-                if (!Array.isArray(parsed)) { continue; }
-                const entries = /** @type {import('dictionary-data').TermV1[]|import('dictionary-data').TermV3[]} */ (parsed);
-                const convert =
-                    version === 1 ?
-                    this._convertTermBankEntryV1.bind(this) :
-                    this._convertTermBankEntryV3.bind(this);
-
-                for (let i = 0, ii = entries.length; i < ii; ++i) {
-                    const raw = entries[i];
-                    // Help GC: drop references to processed raw entries.
-                    entries[i] = /** @type {any} */ (null);
-                    const entry = convert(raw, dictionaryTitle);
-                    await finalizeTermEntry(entry);
-                    batch.push(entry);
-                    ++termCount;
-                    if (batch.length >= maxTransactionLength) {
-                        await bulkAddBatch('terms', batch);
-                        batch = [];
-                    }
-                }
-            }
-            await bulkAddBatch('terms', batch);
-        }
-
-        console.log('Importing term meta bank');
-        {
-            /** @type {import('dictionary-database').DatabaseTermMeta[]} */
-            let batch = [];
-            for (const file of termMetaFiles) {
-                const fileName = file.filename;
-                const parsed = readAndParseJsonFile(dataBankSchemas[1], fileName);
-                this._progressData.index += 1;
-                this._progress();
-
-                if (!Array.isArray(parsed)) { continue; }
-                const entries = /** @type {import('dictionary-data').TermMeta[]} */ (parsed);
-                for (let i = 0, ii = entries.length; i < ii; ++i) {
-                    const raw = entries[i];
-                    entries[i] = /** @type {any} */ (null);
-                    const entry = this._convertTermMetaBankEntry(raw, dictionaryTitle);
-                    batch.push(entry);
-                    const mode = entry.mode;
-                    termMetaCountsByMode.set(mode, (termMetaCountsByMode.get(mode) ?? 0) + 1);
-                    if (batch.length >= maxTransactionLength) {
-                        await bulkAddBatch('termMeta', batch);
-                        batch = [];
-                    }
-                }
-            }
-            await bulkAddBatch('termMeta', batch);
-        }
-
-        console.log('Importing kanji bank');
-        {
-            /** @type {import('dictionary-database').DatabaseKanjiEntry[]} */
-            let batch = [];
-            for (const file of kanjiFiles) {
-                const fileName = file.filename;
-                const parsed = readAndParseJsonFile(dataBankSchemas[2], fileName);
-                this._progressData.index += 1;
-                this._progress();
-
-                if (!Array.isArray(parsed)) { continue; }
-                const entries = /** @type {import('dictionary-data').KanjiV1[]|import('dictionary-data').KanjiV3[]} */ (parsed);
-                const convert =
-                    version === 1 ?
-                    this._convertKanjiBankEntryV1.bind(this) :
-                    this._convertKanjiBankEntryV3.bind(this);
-                for (let i = 0, ii = entries.length; i < ii; ++i) {
-                    const raw = entries[i];
-                    entries[i] = /** @type {any} */ (null);
-                    batch.push(convert(raw, dictionaryTitle));
-                    ++kanjiCount;
-                    if (batch.length >= maxTransactionLength) {
-                        await bulkAddBatch('kanji', batch);
-                        batch = [];
-                    }
-                }
-            }
-            await bulkAddBatch('kanji', batch);
-        }
-
-        console.log('Importing kanji meta bank');
-        {
-            /** @type {import('dictionary-database').DatabaseKanjiMeta[]} */
-            let batch = [];
-            for (const file of kanjiMetaFiles) {
-                const fileName = file.filename;
-                const parsed = readAndParseJsonFile(dataBankSchemas[3], fileName);
-                this._progressData.index += 1;
-                this._progress();
-
-                if (!Array.isArray(parsed)) { continue; }
-                const entries = /** @type {import('dictionary-data').KanjiMeta[]} */ (parsed);
-                for (let i = 0, ii = entries.length; i < ii; ++i) {
-                    const raw = entries[i];
-                    entries[i] = /** @type {any} */ (null);
-                    const entry = this._convertKanjiMetaBankEntry(raw, dictionaryTitle);
-                    batch.push(entry);
-                    const mode = entry.mode;
-                    kanjiMetaCountsByMode.set(mode, (kanjiMetaCountsByMode.get(mode) ?? 0) + 1);
-                    if (batch.length >= maxTransactionLength) {
-                        await bulkAddBatch('kanjiMeta', batch);
-                        batch = [];
-                    }
-                }
-            }
-            await bulkAddBatch('kanjiMeta', batch);
-        }
-
-        console.log('Importing tag bank');
-        {
-            /** @type {import('dictionary-database').Tag[]} */
-            let batch = [];
-            for (const file of tagFiles) {
-                const fileName = file.filename;
-                const parsed = readAndParseJsonFile(dataBankSchemas[4], fileName);
-                this._progressData.index += 1;
-                this._progress();
-
-                if (!Array.isArray(parsed)) { continue; }
-                const entries = /** @type {import('dictionary-data').Tag[]} */ (parsed);
-                for (let i = 0, ii = entries.length; i < ii; ++i) {
-                    const raw = entries[i];
-                    entries[i] = /** @type {any} */ (null);
-                    batch.push(this._convertTagBankEntry(raw, dictionaryTitle));
-                    ++tagCount;
-                    if (batch.length >= maxTransactionLength) {
-                        await bulkAddBatch('tagMeta', batch);
-                        batch = [];
-                    }
-                }
-            }
-
-            // Old index format tags are stored in index.tagMeta (object).
-            const {tagMeta} = index;
-            if (typeof tagMeta === 'object' && tagMeta !== null) {
-                for (const [name, value] of Object.entries(tagMeta)) {
-                    const {category, order, notes, score} = value;
-                    batch.push({name, category, order, notes, score, dictionary: dictionaryTitle});
-                    ++tagCount;
-                    if (batch.length >= maxTransactionLength) {
-                        await bulkAddBatch('tagMeta', batch);
-                        batch = [];
-                    }
-                }
-            }
-
-            await bulkAddBatch('tagMeta', batch);
-        }
-
-        // Media collected during eager glossary formatting.
-        const mediaList = [...media.values()];
-        console.log(`Loaded data in ${(performance.now() - totalStart).toFixed(2)}ms`);
-
-        /** @type {import('dictionary-importer').SummaryCounts} */
-        const counts = {
-            terms: {total: termCount},
-            termMeta: this._getMetaCountsFromMap(termMetaCountsByMode),
-            kanji: {total: kanjiCount},
-            kanjiMeta: this._getMetaCountsFromMap(kanjiMetaCountsByMode),
-            tagMeta: {total: tagCount},
-            media: {total: mediaList.length},
-        };
-
-        const yomitanVersion = details.yomitanVersion;
-        /** @type {import('dictionary-importer').SummaryDetails} */
-        const summaryDetails = {prefixWildcardsSupported, counts, styles: '', yomitanVersion, importSuccess: true};
-
-        // Read styles.css if present
-        const stylesFileName = 'styles.css';
-        const stylesFile = fileMap.get(stylesFileName);
-        let styles = '';
-        if (typeof stylesFile !== 'undefined') {
-            styles = getNativeZip()._nativeZipReadEntryText(this._archiveUri, stylesFileName);
-            const cssErrors = this._validateCss(styles);
-            if (cssErrors.length > 0) {
+            // Verify database is not already imported
+            if (await dictionaryDatabase.dictionaryExists(dictionaryTitle)) {
                 return {
-                    errors: cssErrors,
+                    errors: [new Error(`Dictionary ${dictionaryTitle} is already imported, skipped it.`)],
                     result: null,
                 };
             }
-        }
 
-        // Update summaryDetails with styles
-        summaryDetails.styles = styles;
+            // Load schemas
+            this._progressNextStep(0);
+            const dataBankSchemas = this._getDataBankSchemas(version);
 
-        const summary = this._createSummary(dictionaryTitle, version, index, summaryDetails);
-        await dictionaryDatabase.bulkAdd('dictionaries', [summary], 0, 1);
+            // Files
+            /** @type {import('dictionary-importer').QueryDetails} */
+            const queryDetails = [
+                ['termFiles', /^term_bank_(\d+)\.json$/],
+                ['termMetaFiles', /^term_meta_bank_(\d+)\.json$/],
+                ['kanjiFiles', /^kanji_bank_(\d+)\.json$/],
+                ['kanjiMetaFiles', /^kanji_meta_bank_(\d+)\.json$/],
+                ['tagFiles', /^tag_bank_(\d+)\.json$/],
+            ];
+            const {termFiles, termMetaFiles, kanjiFiles, kanjiMetaFiles, tagFiles} = Object.fromEntries(this._getArchiveFiles(fileMap, queryDetails));
 
-        // Add media last (usually far smaller than term data; already deduped).
-        console.log('Adding media');
-        this._progressNextStep(mediaList.length);
-        for (let i = 0, ii = mediaList.length; i < ii; i += maxTransactionLength) {
-            const count = Math.min(maxTransactionLength, ii - i);
-            try {
-                await dictionaryDatabase.bulkAdd('media', mediaList, i, count);
-            } catch (e) {
-                errors.push(toError(e));
+            // We stream-convert and bulk-insert in chunks to avoid retaining huge in-memory arrays
+            // (QuickJS OOMs on large dictionaries when building full term/kanji lists).
+            const prefixWildcardsSupported = !!details.prefixWildcardsSupported;
+
+            /** @type {Error[]} */
+            const errors = [];
+            const maxTransactionLength = 2000;
+
+            /** @type {Map<string, import('dictionary-database').MediaDataArrayBufferContent | import('dictionary-database').MediaDataStringContent>} */
+            const media = new Map();
+            /** @type {import('dictionary-importer').ImportRequirementContext} */
+            const eagerContext = {fileMap, media};
+
+            /** @type {Map<string, number>} */
+            const termMetaCountsByMode = new Map();
+            /** @type {Map<string, number>} */
+            const kanjiMetaCountsByMode = new Map();
+            let termCount = 0;
+            let kanjiCount = 0;
+            let tagCount = 0;
+
+            /**
+             * @template {import('dictionary-database').ObjectStoreName} T
+             * @param {T} objectStoreName
+             * @param {import('dictionary-database').ObjectStoreData<T>[]} batch
+             */
+            const bulkAddBatch = async (objectStoreName, batch) => {
+                if (batch.length === 0) { return; }
+                try {
+                    await dictionaryDatabase.bulkAdd(objectStoreName, batch, 0, batch.length);
+                } catch (e) {
+                    errors.push(toError(e));
+                }
+            };
+
+            /**
+             * @param {import('dictionary-importer').CompiledSchemaName} schemaName
+             * @param {string} fileName
+             * @returns {unknown}
+             * @throws {Error}
+             */
+            const readAndParseJsonFile = (schemaName, fileName) => {
+                let contentText = getNativeZip().readEntryText(this._archiveUri, fileName);
+                let parsed;
+                try {
+                    parsed = parseJson(contentText);
+                } catch (error) {
+                    if (error instanceof Error) {
+                        throw new Error(error.message + ` in '${fileName}'`);
+                    }
+                    throw error;
+                } finally {
+                // Reduce peak live memory.
+                    contentText = '';
+                }
+
+                const schema = ajvSchemas[schemaName];
+                if (!schema(parsed)) {
+                    throw this._formatAjvSchemaError(schema, fileName);
+                }
+                return parsed;
+            };
+
+            /**
+             * @param {import('dictionary-database').DatabaseTermEntry} entry
+             */
+            const finalizeTermEntry = async (entry) => {
+                if (prefixWildcardsSupported) {
+                    entry.expressionReverse = stringReverse(entry.expression);
+                    entry.readingReverse = stringReverse(entry.reading);
+                }
+
+                const glossaryList = entry.glossary;
+                for (let j = 0, jj = glossaryList.length; j < jj; ++j) {
+                    const glossary = glossaryList[j];
+                    if (typeof glossary !== 'object' || glossary === null || Array.isArray(glossary)) { continue; }
+                    glossaryList[j] = await this._formatDictionaryTermGlossaryObjectEager(eagerContext, glossary, entry);
+                }
+            };
+
+            // Load data (streamed)
+            this._progressNextStep(termFiles.length + termMetaFiles.length + kanjiFiles.length + kanjiMetaFiles.length + tagFiles.length);
+
+            {
+            /** @type {import('dictionary-database').DatabaseTermEntry[]} */
+                let batch = [];
+                for (const file of termFiles) {
+                    const fileName = file.filename;
+                    const parsed = readAndParseJsonFile(dataBankSchemas[0], fileName);
+                    this._progressData.index += 1;
+                    this._progress();
+
+                    if (!Array.isArray(parsed)) { continue; }
+                    const entries = /** @type {import('dictionary-data').TermV1[]|import('dictionary-data').TermV3[]} */ (parsed);
+                    for (let i = 0, ii = entries.length; i < ii; ++i) {
+                        const raw = entries[i];
+                        // Help GC: drop references to processed raw entries.
+                        entries[i] = /** @type {any} */ (null);
+                        const entry = (
+                        version === 1 ?
+                            this._convertTermBankEntryV1(/** @type {import('dictionary-data').TermV1} */ (raw), dictionaryTitle) :
+                            this._convertTermBankEntryV3(/** @type {import('dictionary-data').TermV3} */ (raw), dictionaryTitle)
+                        );
+                        await finalizeTermEntry(entry);
+                        batch.push(entry);
+                        ++termCount;
+                        if (batch.length >= maxTransactionLength) {
+                            await bulkAddBatch('terms', batch);
+                            batch = [];
+                        }
+                    }
+                }
+                await bulkAddBatch('terms', batch);
             }
-            this._progressData.index = i + count;
-            this._progress();
-        }
 
-        return {result: summary, errors};
-      } catch (e) {
-          console.error('Error importing dictionary:', e);
-          throw e;
-      } finally {
-          // NOP (native zip does not extract to disk)
-      }
-  }
+            {
+            /** @type {import('dictionary-database').DatabaseTermMeta[]} */
+                let batch = [];
+                for (const file of termMetaFiles) {
+                    const fileName = file.filename;
+                    const parsed = readAndParseJsonFile(dataBankSchemas[1], fileName);
+                    this._progressData.index += 1;
+                    this._progress();
+
+                    if (!Array.isArray(parsed)) { continue; }
+                    const entries = /** @type {import('dictionary-data').TermMeta[]} */ (parsed);
+                    for (let i = 0, ii = entries.length; i < ii; ++i) {
+                        const raw = entries[i];
+                        entries[i] = /** @type {any} */ (null);
+                        const entry = this._convertTermMetaBankEntry(raw, dictionaryTitle);
+                        batch.push(entry);
+                        const mode = entry.mode;
+                        termMetaCountsByMode.set(mode, (termMetaCountsByMode.get(mode) ?? 0) + 1);
+                        if (batch.length >= maxTransactionLength) {
+                            await bulkAddBatch('termMeta', batch);
+                            batch = [];
+                        }
+                    }
+                }
+                await bulkAddBatch('termMeta', batch);
+            }
+
+            {
+            /** @type {import('dictionary-database').DatabaseKanjiEntry[]} */
+                let batch = [];
+                for (const file of kanjiFiles) {
+                    const fileName = file.filename;
+                    const parsed = readAndParseJsonFile(dataBankSchemas[2], fileName);
+                    this._progressData.index += 1;
+                    this._progress();
+
+                    if (!Array.isArray(parsed)) { continue; }
+                    const entries = /** @type {import('dictionary-data').KanjiV1[]|import('dictionary-data').KanjiV3[]} */ (parsed);
+                    for (let i = 0, ii = entries.length; i < ii; ++i) {
+                        const raw = entries[i];
+                        entries[i] = /** @type {any} */ (null);
+                        batch.push(
+                        version === 1 ?
+                            this._convertKanjiBankEntryV1(/** @type {import('dictionary-data').KanjiV1} */ (raw), dictionaryTitle) :
+                            this._convertKanjiBankEntryV3(/** @type {import('dictionary-data').KanjiV3} */ (raw), dictionaryTitle),
+                        );
+                        ++kanjiCount;
+                        if (batch.length >= maxTransactionLength) {
+                            await bulkAddBatch('kanji', batch);
+                            batch = [];
+                        }
+                    }
+                }
+                await bulkAddBatch('kanji', batch);
+            }
+
+            {
+            /** @type {import('dictionary-database').DatabaseKanjiMeta[]} */
+                let batch = [];
+                for (const file of kanjiMetaFiles) {
+                    const fileName = file.filename;
+                    const parsed = readAndParseJsonFile(dataBankSchemas[3], fileName);
+                    this._progressData.index += 1;
+                    this._progress();
+
+                    if (!Array.isArray(parsed)) { continue; }
+                    const entries = /** @type {import('dictionary-data').KanjiMeta[]} */ (parsed);
+                    for (let i = 0, ii = entries.length; i < ii; ++i) {
+                        const raw = entries[i];
+                        entries[i] = /** @type {any} */ (null);
+                        const entry = this._convertKanjiMetaBankEntry(raw, dictionaryTitle);
+                        batch.push(entry);
+                        const mode = entry.mode;
+                        kanjiMetaCountsByMode.set(mode, (kanjiMetaCountsByMode.get(mode) ?? 0) + 1);
+                        if (batch.length >= maxTransactionLength) {
+                            await bulkAddBatch('kanjiMeta', batch);
+                            batch = [];
+                        }
+                    }
+                }
+                await bulkAddBatch('kanjiMeta', batch);
+            }
+
+            {
+            /** @type {import('dictionary-database').Tag[]} */
+                let batch = [];
+                for (const file of tagFiles) {
+                    const fileName = file.filename;
+                    const parsed = readAndParseJsonFile(dataBankSchemas[4], fileName);
+                    this._progressData.index += 1;
+                    this._progress();
+
+                    if (!Array.isArray(parsed)) { continue; }
+                    const entries = /** @type {import('dictionary-data').Tag[]} */ (parsed);
+                    for (let i = 0, ii = entries.length; i < ii; ++i) {
+                        const raw = entries[i];
+                        entries[i] = /** @type {any} */ (null);
+                        batch.push(this._convertTagBankEntry(raw, dictionaryTitle));
+                        ++tagCount;
+                        if (batch.length >= maxTransactionLength) {
+                            await bulkAddBatch('tagMeta', batch);
+                            batch = [];
+                        }
+                    }
+                }
+
+                // Old index format tags are stored in index.tagMeta (object).
+                const {tagMeta} = index;
+                if (typeof tagMeta === 'object' && tagMeta !== null) {
+                    for (const [name, value] of Object.entries(tagMeta)) {
+                        const {category, order, notes, score} = value;
+                        batch.push({name, category, order, notes, score, dictionary: dictionaryTitle});
+                        ++tagCount;
+                        if (batch.length >= maxTransactionLength) {
+                            await bulkAddBatch('tagMeta', batch);
+                            batch = [];
+                        }
+                    }
+                }
+
+                await bulkAddBatch('tagMeta', batch);
+            }
+
+            // Media collected during eager glossary formatting.
+            const mediaList = [...media.values()];
+
+            /** @type {import('dictionary-importer').SummaryCounts} */
+            const counts = {
+                terms: {total: termCount},
+                termMeta: this._getMetaCountsFromMap(termMetaCountsByMode),
+                kanji: {total: kanjiCount},
+                kanjiMeta: this._getMetaCountsFromMap(kanjiMetaCountsByMode),
+                tagMeta: {total: tagCount},
+                media: {total: mediaList.length},
+            };
+
+            const yomitanVersion = details.yomitanVersion;
+            /** @type {import('dictionary-importer').SummaryDetails} */
+            const summaryDetails = {prefixWildcardsSupported, counts, styles: '', yomitanVersion, importSuccess: true};
+
+            // Read styles.css if present
+            const stylesFileName = 'styles.css';
+            const stylesFile = fileMap.get(stylesFileName);
+            let styles = '';
+            if (typeof stylesFile !== 'undefined') {
+                styles = getNativeZip().readEntryText(this._archiveUri, stylesFileName);
+                const cssErrors = this._validateCss(styles);
+                if (cssErrors.length > 0) {
+                    return {
+                        errors: cssErrors,
+                        result: null,
+                    };
+                }
+            }
+
+            // Update summaryDetails with styles
+            summaryDetails.styles = styles;
+
+            const summary = this._createSummary(dictionaryTitle, version, index, summaryDetails);
+            await dictionaryDatabase.bulkAdd('dictionaries', [summary], 0, 1);
+
+            // Add media last (usually far smaller than term data; already deduped).
+            this._progressNextStep(mediaList.length);
+            for (let i = 0, ii = mediaList.length; i < ii; i += maxTransactionLength) {
+                const count = Math.min(maxTransactionLength, ii - i);
+                try {
+                    await dictionaryDatabase.bulkAdd('media', mediaList, i, count);
+                } catch (e) {
+                    errors.push(toError(e));
+                }
+                this._progressData.index = i + count;
+                this._progress();
+            }
+
+            return {result: summary, errors};
+        } finally {
+            // NOP (native zip does not extract to disk)
+        }
+    }
 
     /**
-     * @param {string} archiveContent - Base64 encoded string
+     * @param {string} archiveContent Base64 encoded string
      * @returns {Promise<import('dictionary-importer').ArchiveFileMap>}
      */
     async _getFilesFromArchive(archiveContent) {
         const nativeZip = getNativeZip();
-        const entries = safeJsonParse(nativeZip._nativeZipListEntries(archiveContent), []);
+        /** @type {string[]} */
+        const entries = safeJsonParse(nativeZip.listEntries(archiveContent), []);
 
         /** @type {import('dictionary-importer').ArchiveFileMap} */
         const fileMap = new Map();
@@ -532,7 +526,7 @@ export class DictionaryImporter {
         }
         // const indexFile2 = /** @type {import('@zip.js/zip.js').Entry} */ (indexFile);
 
-        const indexContent = nativeZip._nativeZipReadEntryText(this._archiveUri, indexFileName);
+        const indexContent = nativeZip.readEntryText(this._archiveUri, indexFileName);
         const index = /** @type {unknown} */ (parseJson(indexContent));
 
         if (!ajvSchemas.dictionaryIndex(index)) {
@@ -793,10 +787,10 @@ export class DictionaryImporter {
     /**
      * @param {import('dictionary-importer').ImportRequirement[]} requirements
      * @param {import('dictionary-importer').ArchiveFileMap} fileMap
-     * @returns {Promise<{media: import('dictionary-database').MediaDataArrayBufferContent[]}>}
+     * @returns {Promise<{media: (import('dictionary-database').MediaDataArrayBufferContent | import('dictionary-database').MediaDataStringContent)[]}>}
      */
     async _resolveAsyncRequirements(requirements, fileMap) {
-        /** @type {Map<string, import('dictionary-database').MediaDataArrayBufferContent>} */
+        /** @type {Map<string, import('dictionary-database').MediaDataArrayBufferContent | import('dictionary-database').MediaDataStringContent>} */
         const media = new Map();
         /** @type {import('dictionary-importer').ImportRequirementContext} */
         const context = {fileMap, media};
@@ -867,76 +861,76 @@ export class DictionaryImporter {
         if (typeof sizeUnits === 'string') { target.sizeUnits = sizeUnits; }
     }
 
-  /**
-   * @param {import('dictionary-importer').ImportRequirementContext} context
-   * @param {import('structured-content').ImageElementBase} target
-   * @param {import('structured-content').ImageElementBase} source
-   * @param {import('dictionary-database').DatabaseTermEntry} entry
-   */
-  async _createImageData(context, target, source, entry) {
-    const {
-      path,
-      width: preferredWidth,
-      height: preferredHeight,
-      title,
-      alt,
-      description,
-      pixelated,
-      imageRendering,
-      appearance,
-      background,
-      collapsed,
-      collapsible,
-    } = source;
-    const { width, height } = await this._getImageMedia(context, path, entry);
-    target.path = path;
-    target.width = width;
-    target.height = height;
-    if (typeof preferredWidth === 'number') {
-      target.preferredWidth = preferredWidth;
+    /**
+     * @param {import('dictionary-importer').ImportRequirementContext} context
+     * @param {import('structured-content').ImageElementBase} target
+     * @param {import('structured-content').ImageElementBase} source
+     * @param {import('dictionary-database').DatabaseTermEntry} entry
+     */
+    async _createImageData(context, target, source, entry) {
+        const {
+            path,
+            width: preferredWidth,
+            height: preferredHeight,
+            title,
+            alt,
+            description,
+            pixelated,
+            imageRendering,
+            appearance,
+            background,
+            collapsed,
+            collapsible,
+        } = source;
+        const {width, height} = await this._getImageMedia(context, path, entry);
+        target.path = path;
+        target.width = width;
+        target.height = height;
+        if (typeof preferredWidth === 'number') {
+            target.preferredWidth = preferredWidth;
+        }
+        if (typeof preferredHeight === 'number') {
+            target.preferredHeight = preferredHeight;
+        }
+        if (typeof title === 'string') {
+            target.title = title;
+        }
+        if (typeof alt === 'string') {
+            target.alt = alt;
+        }
+        if (typeof description === 'string') {
+            target.description = description;
+        }
+        if (typeof pixelated === 'boolean') {
+            target.pixelated = pixelated;
+        }
+        if (typeof imageRendering === 'string') {
+            target.imageRendering = imageRendering;
+        }
+        if (typeof appearance === 'string') {
+            target.appearance = appearance;
+        }
+        if (typeof background === 'boolean') {
+            target.background = background;
+        }
+        if (typeof collapsed === 'boolean') {
+            target.collapsed = collapsed;
+        }
+        if (typeof collapsible === 'boolean') {
+            target.collapsible = collapsible;
+        }
     }
-    if (typeof preferredHeight === 'number') {
-      target.preferredHeight = preferredHeight;
-    }
-    if (typeof title === 'string') {
-      target.title = title;
-    }
-    if (typeof alt === 'string') {
-      target.alt = alt;
-    }
-    if (typeof description === 'string') {
-      target.description = description;
-    }
-    if (typeof pixelated === 'boolean') {
-      target.pixelated = pixelated;
-    }
-    if (typeof imageRendering === 'string') {
-      target.imageRendering = imageRendering;
-    }
-    if (typeof appearance === 'string') {
-      target.appearance = appearance;
-    }
-    if (typeof background === 'boolean') {
-      target.background = background;
-    }
-    if (typeof collapsed === 'boolean') {
-      target.collapsed = collapsed;
-    }
-    if (typeof collapsible === 'boolean') {
-      target.collapsible = collapsible;
-    }
-  }
 
     /**
      * @param {import('dictionary-importer').ImportRequirementContext} context
      * @param {string} path
      * @param {import('dictionary-database').DatabaseTermEntry} entry
-     * @returns {Promise<import('dictionary-database').MediaDataArrayBufferContent>}
+     * @returns {Promise<import('dictionary-database').MediaDataArrayBufferContent | import('dictionary-database').MediaDataStringContent>}
      */
     async _getImageMedia(context, path, entry) {
         const {media} = context;
         const {dictionary} = entry;
-  
+
         /**
          * @param {string} message
          * @returns {Error}
@@ -946,8 +940,9 @@ export class DictionaryImporter {
             const readingSource = reading.length > 0 ? ` (${reading})` : '';
             return new Error(`${message} at path ${JSON.stringify(path)} for ${expression}${readingSource} in ${dictionary}`);
         };
-  
+
         // Check if already added
+        /** @type {import('dictionary-database').MediaDataArrayBufferContent | import('dictionary-database').MediaDataStringContent | undefined} */
         let mediaData = media.get(path);
         if (typeof mediaData !== 'undefined') {
             if (getFileExtensionFromImageMediaType(mediaData.mediaType) === null) {
@@ -955,61 +950,60 @@ export class DictionaryImporter {
             }
             return mediaData;
         }
-  
+
         // Find file in archive
         const file = context.fileMap.get(path);
         if (typeof file === 'undefined') {
             throw createError('Could not find image');
         }
-  
+
         // Load file content
         let content;
         try {
-          content = getNativeZip()._nativeZipReadEntryBase64(this._archiveUri, path);
+            content = getNativeZip().readEntryBase64(this._archiveUri, path);
         } catch (e) {
-          throw createError('Could not read image file');
+            throw createError('Could not read image file');
         }
 
         const mediaType = getImageMediaTypeFromFileName(path);
         if (mediaType === null) {
-          throw createError('Could not determine media type for image');
+            throw createError('Could not determine media type for image');
         }
-  
+
         // Load image data
         let width;
         let height;
-  
-        try {
-          const isSvg = path.toLowerCase().endsWith('.svg');
-    
-          if (isSvg) {
-            const svgXML = getNativeZip()._nativeZipReadEntryText(this._archiveUri, path);
 
-            const svgDimensions = this._getSVGDimensions(svgXML);
-            if (svgDimensions) {
-              width = svgDimensions.width;
-              height = svgDimensions.height;
+        try {
+            const isSvg = path.toLowerCase().endsWith('.svg');
+
+            if (isSvg) {
+                const svgXML = getNativeZip().readEntryText(this._archiveUri, path);
+
+                const svgDimensions = this._getSVGDimensions(svgXML);
+                if (svgDimensions) {
+                    width = svgDimensions.width;
+                    height = svgDimensions.height;
+                } else {
+                    throw createError('Could not extract SVG dimensions');
+                }
             } else {
-              throw createError('Could not extract SVG dimensions');
+                const size = safeJsonParse(getNativeZip().getImageSize(this._archiveUri, path), {width: 0, height: 0});
+                width = size.width;
+                height = size.height;
             }
-          } else {
-            const size = safeJsonParse(getNativeZip()._nativeZipGetImageSize(this._archiveUri, path), {width: 0, height: 0});
-            width = size.width;
-            height = size.height;
-          }
         } catch (error) {
-          console.error(error);
-          throw createError('Could not load image');
+            throw createError('Could not load image');
         }
-  
+
         // Create image data
         mediaData = {
-          dictionary,
-          path,
-          mediaType,
-          width,
-          height,
-          content,
+            dictionary,
+            path,
+            mediaType,
+            width,
+            height,
+            content,
         };
         media.set(path, mediaData);
 
@@ -1017,39 +1011,39 @@ export class DictionaryImporter {
     }
 
 
-      /**
-       * @param {string} svgString
-       * @returns {{width: number, height: number, source: 'width/height' | 'viewBox'} | null}
-       */
-      _getSVGDimensions(svgString) {
+    /**
+     * @param {string} svgString
+     * @returns {{width: number, height: number, source: 'width/height' | 'viewBox'} | null}
+     */
+    _getSVGDimensions(svgString) {
         const svgTagMatch = /<svg\b[^>]*>/i.exec(svgString);
-        if (!svgTagMatch) return null;
+        if (!svgTagMatch) { return null; }
         const tag = svgTagMatch[0];
 
         const widthMatch = /\bwidth\s*=\s*["']([^"']+)["']/i.exec(tag);
         const heightMatch = /\bheight\s*=\s*["']([^"']+)["']/i.exec(tag);
         if (widthMatch && heightMatch) {
-          const width = parseFloat(widthMatch[1]);
-          const height = parseFloat(heightMatch[1]);
-          if (Number.isFinite(width) && Number.isFinite(height)) {
-            return {width, height, source: 'width/height'};
-          }
+            const width = Number.parseFloat(widthMatch[1]);
+            const height = Number.parseFloat(heightMatch[1]);
+            if (Number.isFinite(width) && Number.isFinite(height)) {
+                return {width, height, source: 'width/height'};
+            }
         }
 
         const viewBoxMatch = /\bviewBox\s*=\s*["']([^"']+)["']/i.exec(tag);
         if (viewBoxMatch) {
-          const parts = viewBoxMatch[1].trim().split(/\s+/);
-          if (parts.length === 4) {
-            const vbWidth = parseFloat(parts[2]);
-            const vbHeight = parseFloat(parts[3]);
-            if (Number.isFinite(vbWidth) && Number.isFinite(vbHeight)) {
-              return {width: vbWidth, height: vbHeight, source: 'viewBox'};
+            const parts = viewBoxMatch[1].trim().split(/\s+/);
+            if (parts.length === 4) {
+                const vbWidth = Number.parseFloat(parts[2]);
+                const vbHeight = Number.parseFloat(parts[3]);
+                if (Number.isFinite(vbWidth) && Number.isFinite(vbHeight)) {
+                    return {width: vbWidth, height: vbHeight, source: 'viewBox'};
+                }
             }
-          }
         }
 
         return null;
-      }
+    }
 
     /**
      * @param {import('dictionary-data').TermV1} entry
@@ -1167,7 +1161,7 @@ export class DictionaryImporter {
     /**
      * @template [TEntry=unknown]
      * @template [TResult=unknown]
-     * @param {import('@zip.js/zip.js').Entry[]} files
+     * @param {import('dictionary-importer').ArchiveEntry[]} files
      * @param {(entry: TEntry, dictionaryTitle: string) => TResult} convertEntry
      * @param {string} dictionaryTitle
      * @returns {Promise<TResult[]>}
@@ -1175,7 +1169,7 @@ export class DictionaryImporter {
     async _readFileSequence(files, convertEntry, dictionaryTitle) {
         const results = [];
         for (const file of files) {
-            const content = getNativeZip()._nativeZipReadEntryText(this._archiveUri, file.filename);
+            const content = getNativeZip().readEntryText(this._archiveUri, file.filename);
             let entries;
 
             try {
@@ -1216,7 +1210,7 @@ export class DictionaryImporter {
      * Eager version of glossary formatting that resolves media immediately and returns
      * a fully populated glossary value (no deferred requirements list).
      * @param {import('dictionary-importer').ImportRequirementContext} context
-     * @param {import('dictionary-data').TermGlossaryImage|import('dictionary-data').TermGlossaryStructuredContent} data
+     * @param {import('dictionary-data').TermGlossaryText|import('dictionary-data').TermGlossaryImage|import('dictionary-data').TermGlossaryStructuredContent} data
      * @param {import('dictionary-database').DatabaseTermEntry} entry
      * @returns {Promise<import('dictionary-data').TermGlossary>}
      */
@@ -1225,17 +1219,17 @@ export class DictionaryImporter {
             case 'text':
                 return data.text;
             case 'image':
-                {
-                    /** @type {import('dictionary-data').TermGlossaryImage} */
-                    const target = {type: 'image', path: ''};
-                    await this._createImageData(context, target, data, entry);
-                    return target;
-                }
+            {
+                /** @type {import('dictionary-data').TermGlossaryImage} */
+                const target = {type: 'image', path: ''};
+                await this._createImageData(context, target, data, entry);
+                return target;
+            }
             case 'structured-content':
-                {
-                    const content = await this._prepareStructuredContentEager(context, data.content, entry);
-                    return {type: 'structured-content', content};
-                }
+            {
+                const content = await this._prepareStructuredContentEager(context, data.content, entry);
+                return {type: 'structured-content', content};
+            }
             default:
                 throw new Error(`Unhandled data type: ${/** @type {import('core').SerializableObject} */ (data).type}`);
         }
@@ -1308,7 +1302,7 @@ export class DictionaryImporter {
 
     /**
      * @template [T=unknown]
-     * @param {import('@zip.js/zip.js').Entry} entry
+     * @param {import('dictionary-importer').ArchiveEntry} entry
      * @param {import('@zip.js/zip.js').Writer<T>|import('@zip.js/zip.js').WritableWriter} writer
      * @returns {Promise<T>}
      */

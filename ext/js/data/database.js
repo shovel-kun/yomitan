@@ -16,34 +16,56 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import {parseJson} from '../core/json.js';
+import {log} from '../core/log.js';
+
 /**
  * Native SQLite module (provided by the KMP host via QuickJS bindings).
  * @typedef {{
- *  _nativeSqliteOpen: (name: string) => number,
- *  _nativeSqliteClose: (handle: number) => void,
- *  _nativeSqliteExecute: (handle: number, sql: string, paramsJson?: string) => string,
- *  _nativeSqliteExecuteRaw: (handle: number, sql: string, paramsJson?: string) => (string|null),
- *  _nativeSqliteDeleteDatabase: (name: string) => boolean
+ *  open: (name: string) => number,
+ *  close: (handle: number) => void,
+ *  execute: (handle: number, sql: string, paramsJson?: string) => string,
+ *  executeRaw: (handle: number, sql: string, paramsJson?: string) => (string|null),
+ *  deleteDatabase: (name: string) => boolean
  * }} NativeSqliteApi
  */
 
+/** @typedef {Record<string, unknown>} SqliteRow */
+/** @typedef {{rows: SqliteRow[]}} SqliteQueryResult */
+
 const NATIVE_SQLITE_ERROR_PREFIX = '__NATIVE_SQLITE_ERROR__:';
+const NATIVE_SQLITE_OPEN_NAME = '_nativeSqliteOpen';
+const NATIVE_SQLITE_CLOSE_NAME = '_nativeSqliteClose';
+const NATIVE_SQLITE_EXECUTE_NAME = '_nativeSqliteExecute';
+const NATIVE_SQLITE_EXECUTE_RAW_NAME = '_nativeSqliteExecuteRaw';
+const NATIVE_SQLITE_DELETE_DATABASE_NAME = '_nativeSqliteDeleteDatabase';
+
+/**
+ * @template {(...args: never[]) => unknown} T
+ * @param {string} name
+ * @returns {T}
+ * @throws {Error}
+ */
+function getGlobalFunction(name) {
+    const candidate = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (globalThis))[name];
+    if (typeof candidate !== 'function') {
+        throw new Error(`Native SQLite binding not available: ${name}`);
+    }
+    return /** @type {T} */ (candidate);
+}
 
 /**
  * @returns {NativeSqliteApi}
+ * @throws {Error}
  */
 function getNative() {
-    const api = /** @type {Partial<NativeSqliteApi>} */ (/** @type {unknown} */ (globalThis));
-    if (
-        typeof api._nativeSqliteOpen !== 'function' ||
-        typeof api._nativeSqliteClose !== 'function' ||
-        typeof api._nativeSqliteExecute !== 'function' ||
-        typeof api._nativeSqliteExecuteRaw !== 'function' ||
-        typeof api._nativeSqliteDeleteDatabase !== 'function'
-    ) {
-        throw new Error('Native SQLite bindings not available');
-    }
-    return /** @type {NativeSqliteApi} */ (api);
+    return {
+        open: getGlobalFunction(NATIVE_SQLITE_OPEN_NAME),
+        close: getGlobalFunction(NATIVE_SQLITE_CLOSE_NAME),
+        execute: getGlobalFunction(NATIVE_SQLITE_EXECUTE_NAME),
+        executeRaw: getGlobalFunction(NATIVE_SQLITE_EXECUTE_RAW_NAME),
+        deleteDatabase: getGlobalFunction(NATIVE_SQLITE_DELETE_DATABASE_NAME),
+    };
 }
 
 /**
@@ -66,10 +88,54 @@ function encodeParams(params) {
  */
 function safeJsonParse(text, fallback) {
     try {
-        return /** @type {T} */ (JSON.parse(text));
+        return /** @type {T} */ (parseJson(text));
     } catch {
         return fallback;
     }
+}
+
+/**
+ * @param {IDBValidKey | IDBKeyRange | null} query
+ * @returns {unknown}
+ */
+function normalizeQueryValue(query) {
+    if (query && typeof query === 'object' && 'lower' in query) {
+        return query.lower;
+    }
+    return query;
+}
+
+/**
+ * @template T
+ * @param {{id?: unknown, [key: string]: unknown}} row
+ * @param {string} valueKey
+ * @returns {T}
+ */
+function parseRowWithId(row, valueKey) {
+    return /** @type {T} */ ({
+        ...safeJsonParse(/** @type {string} */ (row[valueKey]), {}),
+        id: row.id,
+    });
+}
+
+/**
+ * @param {SqliteRow | undefined} row
+ * @param {string} key
+ * @returns {number | undefined}
+ */
+function getNumberValue(row, key) {
+    const value = row?.[key];
+    return typeof value === 'number' ? value : void 0;
+}
+
+/**
+ * @param {SqliteRow | undefined} row
+ * @param {string} key
+ * @returns {string | undefined}
+ */
+function getStringValue(row, key) {
+    const value = row?.[key];
+    return typeof value === 'string' ? value : void 0;
 }
 
 /**
@@ -101,7 +167,7 @@ export class Database {
         try {
             this._isOpening = true;
             this._native = getNative();
-            const handle = this._native._nativeSqliteOpen(databaseName);
+            const handle = this._native.open(databaseName);
             if (typeof handle !== 'number' || !Number.isFinite(handle) || handle <= 0) {
                 throw new Error(`Native SQLite open failed for ${databaseName} (handle=${String(handle)})`);
             }
@@ -114,10 +180,10 @@ export class Database {
 
             // Ensure the host SQLite build supports JSONB since this port stores JSON via `jsonb(...)`.
             // Use `_executeRaw` so we can surface a clear error message if the function is missing.
-            await this._executeRaw("SELECT jsonb('{}');");
+            await this._executeRaw('SELECT jsonb(\'{}\');');
 
             const {rows} = await this._execute('PRAGMA user_version');
-            const currentVersion = rows?.[0]?.user_version ?? 0;
+            const currentVersion = getNumberValue(rows[0], 'user_version') ?? 0;
 
             if (typeof currentVersion !== 'number') {
                 throw new Error('Current version is not a number');
@@ -127,14 +193,16 @@ export class Database {
                 await this._performMigrations(currentVersion, version, structure);
             }
         } catch (error) {
-            // eslint-disable-next-line no-console
-            const message = (
+            let message = String(error);
+            if (
                 error &&
                 typeof error === 'object' &&
                 'message' in error &&
                 typeof error.message === 'string'
-            ) ? error.message : String(error);
-            console.error('Error opening database:', message);
+            ) {
+                message = error.message;
+            }
+            log.error(`Error opening database: ${message}`);
             throw error;
         } finally {
             this._isOpening = false;
@@ -162,7 +230,8 @@ export class Database {
      * @returns {Promise<void>}
      */
     async _applySchemaChanges(schema) {
-        for (const [tableName, tableSchema] of Object.entries(schema.stores)) {
+        const storeEntries = /** @type {[string, import('database').StoreDefinition][]} */ (Object.entries(schema.stores));
+        for (const [tableName, tableSchema] of storeEntries) {
             await this._createOrUpdateTable(tableName, tableSchema);
         }
     }
@@ -186,10 +255,10 @@ export class Database {
      */
     async _tableExists(tableName) {
         const result = await this._execute(
-            `SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`,
+            'SELECT 1 FROM sqlite_master WHERE type=\'table\' AND name=?',
             [tableName],
         );
-        return Array.isArray(result.rows) && result.rows.length !== 0;
+        return Array.isArray(result.rows) && result.rows.length > 0;
     }
 
     /**
@@ -227,7 +296,7 @@ export class Database {
         if (this._handle === null || this._native === null) {
             throw new Error('Database is not open');
         }
-        this._native._nativeSqliteClose(this._handle);
+        this._native.close(this._handle);
         this._handle = null;
         this._native = null;
     }
@@ -257,7 +326,7 @@ export class Database {
         const {rows} = await this._execute(sql);
 
         return rows.map((row) => ({
-            ...safeJsonParse(row.data, {}),
+            ...safeJsonParse(getStringValue(row, 'data') ?? '{}', {}),
             id: row.id,
         }));
     }
@@ -269,7 +338,7 @@ export class Database {
      * @param {string} tableName
      * @param {string[]} indexColumns
      * @param {TItem[]} items
-     * @param {(item: TItem) => string} createQuery
+     * @param {(item: TItem) => (IDBValidKey | IDBKeyRange | null)} createQuery
      * @param {(row: TRow, item: TItem) => boolean} predicate
      * @param {(row: TRow, data: {item: TItem, itemIndex: number, indexIndex: number}) => TResult} createResult
      * @returns {Promise<TResult[]>}
@@ -285,7 +354,7 @@ export class Database {
         }
 
         await Promise.all(items.map(async (item, itemIndex) => {
-            const query = createQuery(item);
+            const query = normalizeQueryValue(createQuery(item));
 
             await Promise.all(indexColumns.map(async (indexName, indexIndex) => {
                 const data = {item, itemIndex, indexIndex};
@@ -295,7 +364,7 @@ export class Database {
 
                 const {rows} = await this._execute(sql, [query]);
                 for (const row of rows) {
-                    const parsedRow = { ...safeJsonParse(row.value, {}), id: row.id };
+                    const parsedRow = /** @type {TRow} */ (parseRowWithId(row, 'value'));
                     if (predicate(parsedRow, item)) {
                         results.push(createResult(parsedRow, data));
                     }
@@ -312,7 +381,7 @@ export class Database {
      * @param {string} tableName
      * @param {string} indexColumns
      * @param {TItem[]} items
-     * @param {(item: TItem) => string} createQuery
+     * @param {(item: TItem) => (IDBValidKey | IDBKeyRange | null)} createQuery
      * @param {(row: TRow, item: TItem) => boolean} predicate
      * @returns {Promise<(TRow|undefined)[]>}
      */
@@ -331,17 +400,18 @@ export class Database {
         const queries = items.map(createQuery);
 
         const {rows} = await this._execute(sql, queries);
+        /** @type {Map<unknown, TRow>} */
         const rowMap = new Map(
             rows.map((row) => [
                 row[indexColumns],
-                { ...safeJsonParse(row.data, {}), id: row.id },
+                parseRowWithId(row, 'data'),
             ]),
         );
 
         return items.map((item, index) => {
             const query = queries[index];
             const row = rowMap.get(query);
-            return row && predicate(row, item) ? row : undefined;
+            return row && predicate(row, item) ? row : void 0;
         });
     }
 
@@ -353,7 +423,9 @@ export class Database {
      * @returns {Promise<void>}
      */
     async bulkAdd(objectStoreName, items, start, count) {
-        if (this._handle === null) throw new Error('Database not open');
+        if (this._handle === null) {
+            throw new Error('Database not open');
+        }
 
         if (start + count > items.length) {
             count = items.length - start;
@@ -373,12 +445,59 @@ export class Database {
     }
 
     /**
+     * @param {TObjectStoreName} objectStoreName
+     * @param {unknown} item
+     * @returns {Promise<IDBValidKey>}
+     */
+    async addWithResult(objectStoreName, item) {
+        if (this._handle === null) {
+            throw new Error('Database not open');
+        }
+
+        await this._executeRaw(
+            `INSERT INTO ${objectStoreName} (data) VALUES (jsonb(?))`,
+            [JSON.stringify(item)],
+        );
+        const {rows} = await this._execute('SELECT last_insert_rowid() as id');
+        return getNumberValue(rows[0], 'id') ?? 0;
+    }
+
+    /**
+     * @param {TObjectStoreName} objectStoreName
+     * @param {{primaryKey: IDBValidKey, data: unknown}[]} items
+     * @param {number} start
+     * @param {number} count
+     * @returns {Promise<void>}
+     */
+    async bulkUpdate(objectStoreName, items, start, count) {
+        if (this._handle === null) {
+            throw new Error('Database not open');
+        }
+
+        if (start + count > items.length) {
+            count = items.length - start;
+        }
+        if (count <= 0) {
+            return;
+        }
+
+        const end = Math.min(start + count, items.length);
+        const batch = items.slice(start, end);
+        for (const {primaryKey, data} of batch) {
+            await this._executeRaw(
+                `UPDATE ${objectStoreName} SET data = jsonb(?) WHERE id = ?`,
+                [JSON.stringify(data), primaryKey],
+            );
+        }
+    }
+
+    /**
      * @template [TPredicateArg=unknown]
      * @template [TResult=unknown]
      * @template [TResultDefault=unknown]
      * @param {TObjectStoreName} tableName
      * @param {?string} indexName
-     * @param {?any} query
+     * @param {IDBValidKey | IDBKeyRange | null} query
      * @param {?((value: TResult|TResultDefault, predicateArg: TPredicateArg) => boolean)} predicate
      * @param {TPredicateArg} predicateArg
      * @param {TResultDefault} defaultValue
@@ -393,7 +512,7 @@ export class Database {
         }
 
         // IDBKeyRange.only(x) compatibility: accept {lower: x, upper: x}.
-        const q = (query && typeof query === 'object' && 'lower' in query) ? query.lower : query;
+        const q = normalizeQueryValue(query);
 
         const sql = `SELECT json_extract(data, '$') as data
                      FROM ${tableName}
@@ -405,7 +524,7 @@ export class Database {
             return defaultValue;
         }
 
-        const parsedData = safeJsonParse(rows[0].data, defaultValue);
+        const parsedData = safeJsonParse(getStringValue(rows[0], 'data') ?? '', defaultValue);
         if (predicate && typeof predicate === 'function') {
             return predicate(parsedData, predicateArg) ? parsedData : defaultValue;
         }
@@ -421,12 +540,12 @@ export class Database {
         const results = new Array(operations.length);
 
         await Promise.all(operations.map(async (op, index) => {
-            const sql = op.query
-                ? `SELECT COUNT(*) as count FROM ${op.table} WHERE data->>'${op.column}' = ?`
-                : `SELECT COUNT(*) as count FROM ${op.table}`;
+            const sql = op.query ?
+                `SELECT COUNT(*) as count FROM ${op.table} WHERE data->>'${op.column}' = ?` :
+                `SELECT COUNT(*) as count FROM ${op.table}`;
             const params = op.query ? [op.query] : [];
             const {rows} = await this._execute(sql, params);
-            results[index] = rows?.[0]?.count ?? 0;
+            results[index] = getNumberValue(rows[0], 'count') ?? 0;
         }));
 
         return results;
@@ -442,7 +561,9 @@ export class Database {
      * @returns {Promise<void>}
      */
     async bulkDelete(tableName, indexName, query, filterKeys = null, onProgress = null) {
-        if (this._handle === null) throw new Error('Database not open');
+        if (this._handle === null) {
+            throw new Error('Database not open');
+        }
 
         if (typeof indexName !== 'string' || indexName.length === 0) {
             return;
@@ -452,10 +573,10 @@ export class Database {
             `SELECT COUNT(*) as count FROM ${tableName} WHERE data->>'${indexName}' = ?`,
             [query],
         );
-        const totalCount = countResult.rows?.[0]?.count ?? 0;
+        const totalCount = getNumberValue(countResult.rows[0], 'count') ?? 0;
 
         if (totalCount === 0) {
-            if (onProgress) onProgress(0, 0);
+            if (onProgress) { onProgress(0, 0); }
             return;
         }
 
@@ -464,23 +585,23 @@ export class Database {
                 `SELECT id FROM ${tableName} WHERE data->>'${indexName}' = ?`,
                 [query],
             );
-            const keys = keysResult.rows.map((row) => row.id);
+            const keys = keysResult.rows.map((row) => String(row.id));
             const filteredKeys = filterKeys(keys);
 
             if (filteredKeys.length === 0) {
-                if (onProgress) onProgress(0, totalCount);
+                if (onProgress) { onProgress(0, totalCount); }
                 return;
             }
 
             await this._executeRaw(`DELETE FROM ${tableName} WHERE id IN (${filteredKeys.join(',')})`);
             await this._executeRaw('VACUUM');
 
-            if (onProgress) onProgress(filteredKeys.length, totalCount);
+            if (onProgress) { onProgress(filteredKeys.length, totalCount); }
             return;
         }
 
         await this._executeRaw(`DELETE FROM ${tableName} WHERE data->>'${indexName}' = ?`, [query]);
-        if (onProgress) onProgress(totalCount, totalCount);
+        if (onProgress) { onProgress(totalCount, totalCount); }
     }
 
     /**
@@ -490,7 +611,7 @@ export class Database {
      */
     async deleteDatabase(databaseName) {
         const native = this._native ?? getNative();
-        const ok = native._nativeSqliteDeleteDatabase(databaseName);
+        const ok = native.deleteDatabase(databaseName);
         if (!ok) {
             throw new Error('Failed to delete database');
         }
@@ -501,12 +622,16 @@ export class Database {
     /**
      * @param {string} sql
      * @param {unknown[]} [params]
-     * @returns {Promise<{rows: any[]}>}
+     * @returns {Promise<SqliteQueryResult>}
      */
     async _execute(sql, params = []) {
-        if (this._handle === null) throw new Error('Database not open');
-        if (this._native === null) this._native = getNative();
-        const text = this._native._nativeSqliteExecute(this._handle, sql, encodeParams(params));
+        if (this._handle === null) {
+            throw new Error('Database not open');
+        }
+        if (this._native === null) {
+            this._native = getNative();
+        }
+        const text = this._native.execute(this._handle, sql, encodeParams(params));
         if (typeof text === 'string' && text.startsWith(NATIVE_SQLITE_ERROR_PREFIX)) {
             const message = text.slice(NATIVE_SQLITE_ERROR_PREFIX.length).trim();
             throw new Error(message.length > 0 ? message : 'SQLite execute failed');
@@ -520,9 +645,13 @@ export class Database {
      * @returns {Promise<void>}
      */
     async _executeRaw(sql, params = []) {
-        if (this._handle === null) throw new Error('Database not open');
-        if (this._native === null) this._native = getNative();
-        const error = this._native._nativeSqliteExecuteRaw(this._handle, sql, encodeParams(params));
+        if (this._handle === null) {
+            throw new Error('Database not open');
+        }
+        if (this._native === null) {
+            this._native = getNative();
+        }
+        const error = this._native.executeRaw(this._handle, sql, encodeParams(params));
         if (typeof error === 'string' && error.length > 0) {
             const message = error.startsWith(NATIVE_SQLITE_ERROR_PREFIX) ? error.slice(NATIVE_SQLITE_ERROR_PREFIX.length).trim() : error;
             throw new Error(message.length > 0 ? message : 'SQLite executeRaw failed');

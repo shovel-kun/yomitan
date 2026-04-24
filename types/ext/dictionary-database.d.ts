@@ -209,7 +209,7 @@ export type ObjectStoreData<T extends ObjectStoreName> = (
     T extends 'kanji' ? DatabaseKanjiEntry :
     T extends 'kanjiMeta' ? DatabaseKanjiMeta :
     T extends 'tagMeta' ? Tag :
-    T extends 'media' ? MediaDataArrayBufferContent :
+    T extends 'media' ? MediaDataArrayBufferContent | MediaDataStringContent :
     never
 );
 

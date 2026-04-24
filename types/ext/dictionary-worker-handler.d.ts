@@ -20,12 +20,22 @@ import type * as DictionaryWorkerMediaLoader from './dictionary-worker-media-loa
 
 export type OnProgressCallback = (...args: unknown[]) => void;
 
+export type MessageEventLike<TData = unknown> = {
+    type: 'message';
+    data: TData;
+};
+
 export type Message = (
     ImportDictionaryMessage |
     DeleteDictionaryMessage |
     GetDictionaryCountsMessage |
-    GetImageDetailsResponseMessage
+    GetImageDetailsResponseMessage |
+    import('./dictionary-worker').MessageProgressData |
+    import('./dictionary-worker').MessageCompleteData |
+    import('./dictionary-worker').MessageGetImageDetailsData
 );
+
+export type EventListener = (event: MessageEventLike<Message>) => void;
 
 export type ImportDictionaryMessage = {
     action: 'importDictionary';
@@ -34,7 +44,7 @@ export type ImportDictionaryMessage = {
 
 export type ImportDictionaryMessageParams = {
     details: DictionaryImporter.ImportDetails;
-    archiveContent: ArrayBuffer;
+    archiveContent: ArrayBuffer | string;
 };
 
 export type DeleteDictionaryMessage = {

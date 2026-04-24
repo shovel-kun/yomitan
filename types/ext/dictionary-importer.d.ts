@@ -15,7 +15,6 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type * as ZipJS from '@zip.js/zip.js';
 import type * as Ajv from 'ajv';
 import type * as DictionaryData from './dictionary-data';
 import type * as DictionaryDatabase from './dictionary-database';
@@ -115,10 +114,15 @@ export type StructuredContentImageImportRequirement = {
 
 export type ImportRequirementContext = {
     fileMap: ArchiveFileMap;
-    media: Map<string, DictionaryDatabase.MediaDataArrayBufferContent>;
+    media: Map<string, DictionaryDatabase.MediaDataArrayBufferContent | DictionaryDatabase.MediaDataStringContent>;
 };
 
-export type ArchiveFileMap = Map<string, ZipJS.Entry>;
+export type ArchiveEntry = {
+    filename: string;
+    getData?: <T>(writer: unknown) => Promise<T>;
+};
+
+export type ArchiveFileMap = Map<string, ArchiveEntry>;
 
 /**
  * An array of tuples of a file type inside a dictionary and its corresponding regular expression.
@@ -128,7 +132,7 @@ export type QueryDetails = [fileType: string, fileNameFormat: RegExp][];
 /**
  * A map of file types inside a dictionary and its matching entries.
  */
-export type QueryResult = Map<string, ZipJS.Entry[]>;
+export type QueryResult = Map<string, ArchiveEntry[]>;
 
 export type CompiledSchemaNameArray = [
     termBank: CompiledSchemaName,

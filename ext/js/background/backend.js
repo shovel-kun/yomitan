@@ -21,7 +21,7 @@ import {ClipboardMonitor} from '../comm/clipboard-monitor.js';
 import {ClipboardReader} from '../comm/clipboard-reader.js';
 import {Mecab} from '../comm/mecab.js';
 import {YomitanApi} from '../comm/yomitan-api.js';
-import {createApiMap, invokeApiMapHandler} from '../core/api-map.js';
+import {createApiMap, getApiMapHandler, invokeApiMapHandler} from '../core/api-map.js';
 import {ExtensionError} from '../core/extension-error.js';
 import {fetchText} from '../core/fetch-utilities.js';
 import {logErrorLevelToNumber} from '../core/log-utilities.js';
@@ -173,10 +173,6 @@ export class Backend {
             ['getDictionaryInfo',            this._onApiGetDictionaryInfo.bind(this)],
             ['purgeDatabase',                this._onApiPurgeDatabase.bind(this)],
             ['getMedia',                     this._onApiGetMedia.bind(this)],
-            // WebView-native bridge (KMP port)
-            ['nativeImportDictionary',       this._onApiNativeImportDictionary.bind(this)],
-            ['nativeDeleteDictionary',       this._onApiNativeDeleteDictionary.bind(this)],
-            ['nativeGetDictionaryCounts',    this._onApiNativeGetDictionaryCounts.bind(this)],
             ['logGenericErrorBackend',       this._onApiLogGenericErrorBackend.bind(this)],
             ['logIndicatorClear',            this._onApiLogIndicatorClear.bind(this)],
             ['modifySettings',               this._onApiModifySettings.bind(this)],
@@ -202,6 +198,13 @@ export class Backend {
             ['registerOffscreenPort',   this._onPmApiRegisterOffscreenPort.bind(this)],
         ]);
         /* eslint-enable @stylistic/no-multi-spaces */
+
+        /** @type {import('ebireader-host-api').BackgroundApiMap} */
+        this._embeddedHostApiMap = createApiMap([
+            ['nativeImportDictionary', this._onApiNativeImportDictionary.bind(this)],
+            ['nativeDeleteDictionary', this._onApiNativeDeleteDictionary.bind(this)],
+            ['nativeGetDictionaryCounts', this._onApiNativeGetDictionaryCounts.bind(this)],
+        ]);
 
         /** @type {Map<string, (params?: import('core').SerializableObject) => void>} */
         this._commandHandlers = new Map(/** @type {[name: string, handler: (params?: import('core').SerializableObject) => void][]} */ ([
@@ -258,7 +261,6 @@ export class Backend {
         }
 
         const onMessage = this._onMessageWrapper.bind(this);
-        console.log('backend: Adding listener for onMessage');
         chrome.runtime.onMessage.addListener(onMessage);
 
         // On Chrome, this is for receiving messages sent with navigator.serviceWorker, which has the benefit of being able to transfer objects, but doesn't accept callbacks
@@ -327,25 +329,18 @@ export class Backend {
             // Above commented out because we will always use Chrome
 
             try {
-                console.log('backend: Preparing dictionary database');
                 await this._dictionaryDatabase.prepare();
-                console.log('backend: Dictionary database prepared');
             } catch (e) {
                 log.error(e);
             }
 
             void this._translator.prepare();
 
-            console.log('backend: Preparing options');
             await this._optionsUtil.prepare();
-            console.log('backend: Options prepared');
             this._defaultAnkiFieldTemplates = (await fetchText('/data/templates/default-anki-field-templates.handlebars')).trim();
             this._options = await this._optionsUtil.load();
-            console.log('backend: Options loaded');
 
-            console.log('backend: Applying options');
             this._applyOptions('background');
-            console.log('backend: Options applied');
 
             // TODO: 'The omnibox API allows you to register a keyword with Google Chrome's address bar, which is also known as the omnibox'
             // So basically we don't need this.
@@ -358,10 +353,8 @@ export class Backend {
 
             this._clipboardMonitor.on('change', this._onClipboardTextChange.bind(this));
 
-            console.log('backend: Sending applicationBackendReady');
             this._sendMessageAllTabsIgnoreResponse({action: 'applicationBackendReady'});
             this._sendMessageIgnoreResponse({action: 'applicationBackendReady'});
-            console.log('backend: applicationBackendReady sent');
         } catch (e) {
             log.error(e);
             throw e;
@@ -442,22 +435,17 @@ export class Backend {
         });
     }
 
-    /** @type {import('extension').ChromeRuntimeOnMessageCallback<import('api').ApiMessageAny>} */
+    /** @type {import('extension').ChromeRuntimeOnMessageCallback<import('api').ApiMessageAny | import('ebireader-host-api').BackgroundApiMessageAny>} */
     _onMessageWrapper(message, sender, sendResponse) {
-        console.log('backend: On message wrapper', JSON.stringify(message));
-
         if (this._isPrepared) {
-            console.log('backend: Calling onMessage');
             return this._onMessage(message, sender, sendResponse);
         }
 
         this._prepareCompletePromise.then(
             () => {
-                console.log('backend: Calling onMessage in a promise');
                 this._onMessage(message, sender, sendResponse);
             },
             () => {
-                console.log('backend: Sending response');
                 sendResponse();
             },
         );
@@ -474,14 +462,28 @@ export class Backend {
     }
 
     /**
-     * @param {import('api').ApiMessageAny} message
+     * @param {import('api').ApiMessageAny | import('ebireader-host-api').BackgroundApiMessageAny} message
      * @param {chrome.runtime.MessageSender} sender
      * @param {(response?: unknown) => void} callback
      * @returns {boolean}
      */
     _onMessage({action, params}, sender, callback) {
-        console.log('backend: Invoking handler for', action);
-        return invokeApiMapHandler(this._apiMap, action, params, [sender], callback);
+        if (typeof getApiMapHandler(this._apiMap, action) !== 'undefined') {
+            return invokeApiMapHandler(
+                this._apiMap,
+                action,
+                /** @type {import('api').ApiParamsAny} */ (params),
+                [sender],
+                callback,
+            );
+        }
+        return invokeApiMapHandler(
+            this._embeddedHostApiMap,
+            action,
+            /** @type {import('core').SafeAny} */ (params),
+            [sender],
+            callback,
+        );
     }
 
     /**
@@ -974,6 +976,7 @@ export class Backend {
      * @param {{uri: string, importDetails: import('dictionary-importer').ImportDetails}} params
      * @returns {Promise<import('dictionary-worker').MessageCompleteResultSerialized>}
      */
+    /** @type {import('ebireader-host-api').BackgroundApiHandler<'nativeImportDictionary'>} */
     async _onApiNativeImportDictionary({uri, importDetails}) {
         const worker = new DictionaryWorker();
         return await worker.importDictionary(uri, importDetails, null);
@@ -984,6 +987,7 @@ export class Backend {
      * @param {{dictionaryTitle: string}} params
      * @returns {Promise<void>}
      */
+    /** @type {import('ebireader-host-api').BackgroundApiHandler<'nativeDeleteDictionary'>} */
     async _onApiNativeDeleteDictionary({dictionaryTitle}) {
         const worker = new DictionaryWorker();
         await worker.deleteDictionary(dictionaryTitle, null);
@@ -994,6 +998,7 @@ export class Backend {
      * @param {{dictionaryTitles: string[], getTotal: boolean}} params
      * @returns {Promise<import('dictionary-database').DictionaryCounts>}
      */
+    /** @type {import('ebireader-host-api').BackgroundApiHandler<'nativeGetDictionaryCounts'>} */
     async _onApiNativeGetDictionaryCounts({dictionaryTitles, getTotal}) {
         const worker = new DictionaryWorker();
         return await worker.getDictionaryCounts(dictionaryTitles, getTotal);
@@ -2284,25 +2289,31 @@ export class Backend {
     }
 
     /**
-     * @param {number} tabId
      * @param {import('application').ApiMessageAny} message
-     * @param {chrome.tabs.MessageSendOptions} options
+     * @returns {void}
      */
-    _sendMessageTabIgnoreResponse(tabId, message, options) {
+    _sendRuntimeMessageIgnoreResponse(message) {
         const callback = () => this._checkLastError(chrome.runtime.lastError);
-        // NOTE: There are no tabs in EbiReader, so just use chrom.runtime.sendMessage
         chrome.runtime.sendMessage(message, callback);
-        // chrome.tabs.sendMessage(tabId, message, options, callback);
+    }
+
+    /**
+     * @param {number} _tabId
+     * @param {import('application').ApiMessageAny} message
+     * @param {chrome.tabs.MessageSendOptions} _options
+     */
+    _sendMessageTabIgnoreResponse(_tabId, message, _options) {
+        // NOTE: There are no tabs in EbiReader, so just use chrom.runtime.sendMessage
+        this._sendRuntimeMessageIgnoreResponse(message);
     }
 
     /**
      * @param {import('application').ApiMessageAny} message
      */
     _sendMessageAllTabsIgnoreResponse(message) {
-        const callback = () => this._checkLastError(chrome.runtime.lastError);
         // NOTE: There are no tabs in EbiReader, so just use chrom.runtime.sendMessage
         // TODO: Implement tabs in chrome mock.
-        chrome.runtime.sendMessage(message, callback);
+        this._sendRuntimeMessageIgnoreResponse(message);
         // chrome.tabs.query({}, (tabs) => {
         //     for (const tab of tabs) {
         //         const {id} = tab;

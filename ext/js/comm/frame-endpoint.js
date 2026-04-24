@@ -79,7 +79,9 @@ export class FrameEndpoint {
         if (action !== 'frameEndpointConnect') {
             // FIXME: actions 'response' and 'ready' keeps being picked up by code
             // Explicitly ignore for now
-            if (action === 'response' || action === 'ready') return;
+            if (action === 'response' || action === 'ready') {
+                return;
+            }
             log.error(`Invalid action: ${action}`);
             return;
         }

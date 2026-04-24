@@ -22,8 +22,8 @@ import {readResponseJson} from '../../core/json.js';
 import {log} from '../../core/log.js';
 import {deferPromise} from '../../core/utilities.js';
 import {compareRevisions} from '../../dictionary/dictionary-data-util.js';
-import {DictionaryWorker} from '../../dictionary/dictionary-worker.js';
 import {querySelectorNotNull} from '../../dom/query-selector.js';
+import {sendNativeDeleteDictionary, sendNativeGetDictionaryCounts} from '../../ebireader/host-api.js';
 
 const ajvSchemas = /** @type {import('dictionary-importer').CompiledSchemaValidators} */ (/** @type {unknown} */ (ajvSchemas0));
 
@@ -1209,11 +1209,7 @@ export class DictionaryController {
             /** @returns {Promise<import('dictionary-database').DictionaryCounts>} */
             async function nativeGetDictionaryCounts() {
                 const params = {dictionaryTitles, getTotal: true};
-                return await new Promise((resolve, reject) => {
-                    chrome.runtime.sendMessage({ action: 'nativeGetDictionaryCounts', params }, (response) => {
-                        resolve(response);
-                    })
-                });
+                return await sendNativeGetDictionaryCounts(chrome.runtime, params);
             }
 
             const {counts, total} = await nativeGetDictionaryCounts();
@@ -1423,24 +1419,22 @@ export class DictionaryController {
         /** @returns {Promise<void>} */
         async function nativeDeleteDictionary() {
             const params = {dictionaryTitle, onProgress};
-            return await new Promise((resolve, reject) => {
-                chrome.runtime.sendMessage({ action: 'nativeDeleteDictionary', params }, (response) => {
-                    resolve(response);
-                })
-            });
+            return await sendNativeDeleteDictionary(chrome.runtime, params);
         }
 
-        function _onMessage(details) {
-            if (details.complete) { return; }
+        /**
+         * @param {import('dictionary-worker').MessageData} details
+         */
+        function onWorkerMessage(details) {
             const {action, params} = details;
             if (action === 'progress') {
-                onProgress(params);
+                onProgress(/** @type {import('dictionary-database').DeleteDictionaryProgressData} */ (params.args[0]));
             }
         }
 
-        chrome.runtime.onMessage.addListener(_onMessage);
+        chrome.runtime.onMessage.addListener(onWorkerMessage);
         await nativeDeleteDictionary();
-        chrome.runtime.onMessage.removeListener(_onMessage);
+        chrome.runtime.onMessage.removeListener(onWorkerMessage);
 
         /** @type {import('core').DeferredPromiseDetails<void>} */
         const {promise: dictionariesUpdatePromise, resolve} = deferPromise();

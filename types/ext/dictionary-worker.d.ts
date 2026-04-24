@@ -19,12 +19,19 @@ import type * as Core from './core';
 import type * as DictionaryDatabase from './dictionary-database';
 import type * as DictionaryImporter from './dictionary-importer';
 
+export type DictionaryWorkerLike = {
+    addEventListener(type: string, listener: import('dictionary-worker-handler').EventListener): void;
+    removeEventListener(type: string, listener: import('dictionary-worker-handler').EventListener): void;
+    postMessage(message: import('dictionary-worker-handler').Message, transfer?: Transferable[]): void;
+    terminate(): void;
+};
+
 export type InvokeDetails<TResponseRaw = unknown, TResponse = unknown> = {
     complete: boolean;
-    worker: Worker | null;
+    worker: DictionaryWorkerLike | null;
     resolve: ((result: TResponse) => void) | null;
     reject: ((reason?: Core.RejectionReason) => void) | null;
-    onMessage: ((event: MessageEvent<MessageData<TResponseRaw>>) => void) | null;
+    onMessage: ((event: import('dictionary-worker-handler').MessageEventLike<MessageData<TResponseRaw>>) => void) | null;
     onProgress: ((...args: unknown[]) => void) | null;
     formatResult: ((result: TResponseRaw) => TResponse) | null;
 };
@@ -67,6 +74,8 @@ export type MessageCompleteResult = {
     result: DictionaryImporter.Summary | null;
     errors: Error[];
 };
+
+export type DictionaryArchiveInput = ArrayBuffer | string;
 
 export type ImportProgressCallback = (details: DictionaryImporter.ProgressData) => void;
 

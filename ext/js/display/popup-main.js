@@ -17,6 +17,8 @@
  */
 
 import {Application} from '../application.js';
+import {installEmbeddedClientRuntime, RuntimeRole} from '../ebireader/bootstrap.js';
+import {sendNativeResolvedLookup} from '../ebireader/host-api.js';
 import {DocumentFocusController} from '../dom/document-focus-controller.js';
 import {HotkeyHandler} from '../input/hotkey-handler.js';
 import {DisplayAnki} from './display-anki.js';
@@ -26,49 +28,12 @@ import {DisplayResizer} from './display-resizer.js';
 import {Display} from './display.js';
 import {chrome} from '../chrome-mock.js';
 
-globalThis.senderContext = 2;
-
-// The KMP JS bridge can be injected slightly after page scripts run on some platforms.
-// Queue outbound messages until a bridge becomes available so popup doesn't stall on startup.
-const nativeMessageQueue = [];
-let nativeQueueFlushScheduled = false;
-
-function flushNativeMessageQueue() {
-    nativeQueueFlushScheduled = false;
-
-    const hasKmpBridge = (window.kmpJsBridge && typeof window.kmpJsBridge.callNative === 'function');
-    if (!hasKmpBridge) {
-        if (nativeMessageQueue.length > 0) {
-            nativeQueueFlushScheduled = true;
-            setTimeout(flushNativeMessageQueue, 50);
-        }
-        return;
-    }
-
-    while (nativeMessageQueue.length > 0) {
-        const payload = nativeMessageQueue.shift();
-        window.kmpJsBridge.callNative('postMessage', payload, null);
-    }
-}
-
-function postMessageToNative(message, sender) {
-    const payload = JSON.stringify({message, sender});
-
-    if (window.kmpJsBridge && typeof window.kmpJsBridge.callNative === 'function') {
-        window.kmpJsBridge.callNative('postMessage', payload, null);
-        return;
-    }
-
-    nativeMessageQueue.push(payload);
-    if (!nativeQueueFlushScheduled) {
-        nativeQueueFlushScheduled = true;
-        setTimeout(flushNativeMessageQueue, 50);
-    }
-}
-
-const callbackMap = new Map();
+installEmbeddedClientRuntime(RuntimeRole.popup, chrome.runtime);
 let pendingNativeLookupRequestId = getRequestIdFromLocation();
 
+/**
+ * @returns {number|null}
+ */
 function getRequestIdFromLocation() {
     const requestId = new URLSearchParams(window.location.search).get('request_id');
     if (requestId === null) { return null; }
@@ -76,10 +41,15 @@ function getRequestIdFromLocation() {
     return Number.isFinite(parsed) ? parsed : null;
 }
 
+/** */
 function updatePendingLookupRequestId() {
     pendingNativeLookupRequestId = getRequestIdFromLocation();
 }
 
+/**
+ * @param {Display} display
+ * @returns {string|null}
+ */
 function getResolvedLookupSourceText(display) {
     const dictionaryEntry = display.dictionaryEntries[display.selectedIndex] ?? display.dictionaryEntries[0] ?? null;
     if (dictionaryEntry === null) { return null; }
@@ -102,44 +72,6 @@ function getResolvedLookupSourceText(display) {
 
     return null;
 }
-
-window.onNativeMessage = function(message) {
-    try {
-        message = JSON.parse(decodeURI(message));
-        // console.log('popup-main: Received native message', message);
-    } catch (error) {
-        console.error('Failed to parse message from native environment:', error);
-        return;
-    }
-
-    if (message.messageId !== undefined && message.messageId !== null && message.response) {
-        const callback = callbackMap.get(message.messageId);
-        if (callback) {
-            // console.log('popup-main: Calling callback for messageId', message.messageId);
-            callback(message.response);
-            callbackMap.delete(message.messageId);
-        }
-    } else if (message.sender) {
-        // console.log('popup-main: Sending message with sender', message);
-        chrome.runtime.sendMessageWithSender(message.message, message.sender.id);
-    } else {
-        // console.log('popup-main: Sending message without sender', message);
-        chrome.runtime.sendMessage(message);
-    }
-};
-
-// Listens to all messages and decides whether to forward them to native
-chrome.runtime.onMessage.addListener(function(message, sender, callback) {
-    if (sender.id === globalThis.senderContext) {
-        // console.log('popup-main: Posting message to native', message);
-        postMessageToNative(message, sender);
-
-        if (message.params && message.params.messageId !== undefined) {
-            callbackMap.set(message.params.callbackId, callback);
-        }
-    }
-    return true;
-});
 
 window.addEventListener('popstate', updatePendingLookupRequestId);
 
@@ -170,12 +102,9 @@ await Application.main(true, async (application) => {
         if (requestId === null) { return; }
 
         pendingNativeLookupRequestId = null;
-        chrome.runtime.sendMessage({
-            action: 'nativeResolvedLookup',
-            params: {
-                requestId,
-                sourceText: getResolvedLookupSourceText(display),
-            },
+        sendNativeResolvedLookup(chrome.runtime, {
+            requestId,
+            sourceText: getResolvedLookupSourceText(display),
         });
     });
     display.initializeState();
