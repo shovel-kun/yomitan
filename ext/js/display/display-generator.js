@@ -43,6 +43,8 @@ export class DisplayGenerator {
         this._pronunciationGenerator = new PronunciationGenerator(document);
         /** @type {string} */
         this._language = 'ja';
+        /** @type {Map<string, import('dictionary-importer').Summary>} */
+        this._dictionaryInfoByTitle = new Map();
     }
 
     /** @type {import('./display-content-manager.js').DisplayContentManager} */
@@ -63,6 +65,13 @@ export class DisplayGenerator {
      */
     updateLanguage(language) {
         this._language = language;
+    }
+
+    /**
+     * @param {import('dictionary-importer').Summary[]} dictionaryInfo
+     */
+    setDictionaryInfo(dictionaryInfo) {
+        this._dictionaryInfoByTitle = new Map(dictionaryInfo.map((info) => [info.title, info]));
     }
 
     /** */
@@ -161,7 +170,7 @@ export class DisplayGenerator {
                 dictionaryTag.name = dictionaryAlias;
                 dictionaryTag.content = [dictionary];
 
-                const currentDictionaryInfo = dictionaryInfo.find(({title}) => title === dictionary);
+                const currentDictionaryInfo = this._dictionaryInfoByTitle.get(dictionary);
                 if (currentDictionaryInfo) {
                     const dictionaryContentArray = [];
                     dictionaryContentArray.push(currentDictionaryInfo.title);
@@ -220,7 +229,7 @@ export class DisplayGenerator {
         const dictionaryTag = this._createDictionaryTag('');
         dictionaryTag.name = dictionaryEntry.dictionaryAlias;
         dictionaryTag.content = [dictionaryEntry.dictionary];
-        const currentDictionaryInfo = dictionaryInfo.find(({title}) => title === dictionaryEntry.dictionary);
+        const currentDictionaryInfo = this._dictionaryInfoByTitle.get(dictionaryEntry.dictionary);
         if (currentDictionaryInfo) {
             const dictionaryContentArray = [];
             dictionaryContentArray.push(currentDictionaryInfo.title);

@@ -26,7 +26,7 @@ import {ExtensionError} from '../core/extension-error.js';
 import {log} from '../core/log.js';
 import {safePerformance} from '../core/safe-performance.js';
 import {toError} from '../core/to-error.js';
-import {addScopeToCss, clone, deepEqual, promiseTimeout} from '../core/utilities.js';
+import {addScopeToCss, clone, promiseTimeout} from '../core/utilities.js';
 import {setProfile} from '../data/profiles-util.js';
 import {PopupMenu} from '../dom/popup-menu.js';
 import {querySelectorNotNull} from '../dom/query-selector.js';
@@ -71,8 +71,12 @@ export class Display extends EventDispatcher {
         this._dictionaryEntryNodes = [];
         /** @type {import('settings').OptionsContext} */
         this._optionsContext = {current: true, depth: 0, url: window.location.href};
+        /** @type {string} */
+        this._optionsContextKey = this._serializeOptionsContext(this._optionsContext);
         /** @type {?import('settings').ProfileOptions} */
         this._options = null;
+        /** @type {?Promise<void>} */
+        this._updateOptionsPromise = null;
         /** @type {number} */
         this._index = 0;
         /** @type {?HTMLStyleElement} */
@@ -97,6 +101,8 @@ export class Display extends EventDispatcher {
         this._historyChangeIgnore = false;
         /** @type {boolean} */
         this._historyHasChanged = false;
+        /** @type {Map<string, import('dictionary').DictionaryEntry[]>} */
+        this._lookupResultCache = new Map();
         /** @type {?Element} */
         this._aboveStickyHeader = document.querySelector('#above-sticky-header');
         /** @type {?Element} */
@@ -184,6 +190,8 @@ export class Display extends EventDispatcher {
         /** @type {(event: MouseEvent) => void} */
         this._onEntryClickBind = this._onEntryClick.bind(this);
         /** @type {(event: MouseEvent) => void} */
+        this._onDictionaryEntriesClickBind = this._onDictionaryEntriesClick.bind(this);
+        /** @type {(event: MouseEvent) => void} */
         this._onKanjiLookupBind = this._onKanjiLookup.bind(this);
         /** @type {(event: MouseEvent) => void} */
         this._onDebugLogClickBind = this._onDebugLogClick.bind(this);
@@ -201,6 +209,10 @@ export class Display extends EventDispatcher {
         this._languageSummaries = [];
         /** @type {import('dictionary-importer').Summary[]} */
         this._dictionaryInfo = [];
+        /** @type {boolean} */
+        this._entryInteractionListenersActive = false;
+        /** @type {WeakSet<HTMLElement>} */
+        this._menuButtonsWithCloseListener = new WeakSet();
 
         /* eslint-disable @stylistic/no-multi-spaces */
         this._hotkeyHandler.registerActions([
@@ -337,6 +349,7 @@ export class Display extends EventDispatcher {
         this._languageSummaries = await this._application.api.getLanguageSummaries();
 
         this._dictionaryInfo = await this._application.api.getDictionaryInfo();
+        this._displayGenerator.setDictionaryInfo(this._dictionaryInfo);
 
         // Prepare
         await this._hotkeyHelpController.prepare(this._application.api);
@@ -483,14 +496,34 @@ export class Display extends EventDispatcher {
      */
     async setOptionsContext(optionsContext) {
         this._optionsContext = optionsContext;
+        this._optionsContextKey = this._serializeOptionsContext(optionsContext);
         await this.updateOptions();
     }
 
     /** */
     async updateOptions() {
+        if (this._updateOptionsPromise !== null) {
+            await this._updateOptionsPromise;
+            return;
+        }
+
+        const promise = this._updateOptionsInner();
+        this._updateOptionsPromise = promise;
+        try {
+            await promise;
+        } finally {
+            if (this._updateOptionsPromise === promise) {
+                this._updateOptionsPromise = null;
+            }
+        }
+    }
+
+    /** */
+    async _updateOptionsInner() {
         const options = await this._application.api.optionsGet(this.getOptionsContext());
         const {scanning: scanningOptions, sentenceParsing: sentenceParsingOptions} = options;
         this._options = options;
+        this._lookupResultCache.clear();
 
         this._updateHotkeys(options);
         this._updateDocumentOptions(options);
@@ -717,6 +750,37 @@ export class Display extends EventDispatcher {
     }
 
     /**
+     * @param {import('settings').OptionsContext} optionsContext
+     * @returns {string}
+     */
+    _serializeOptionsContext(optionsContext) {
+        return JSON.stringify(optionsContext);
+    }
+
+    /**
+     * @param {object} details
+     * @param {string} details.type
+     * @param {string} details.query
+     * @param {string} details.queryFull
+     * @param {number} details.queryOffset
+     * @param {string} details.primaryReading
+     * @param {boolean} details.wildcardsEnabled
+     * @param {import('settings').OptionsContext} details.optionsContext
+     * @returns {string}
+     */
+    _createLookupResultCacheKey({type, query, queryFull, queryOffset, primaryReading, wildcardsEnabled, optionsContext}) {
+        return JSON.stringify([
+            type,
+            query,
+            queryFull,
+            queryOffset,
+            primaryReading,
+            wildcardsEnabled,
+            this._serializeOptionsContext(optionsContext),
+        ]);
+    }
+
+    /**
      * Creates a new notification.
      * @param {boolean} scannable Whether or not the notification should permit its content to be scanned.
      * @returns {DisplayNotification} A new notification instance.
@@ -878,6 +942,7 @@ export class Display extends EventDispatcher {
             this._triggerContentClear();
             this._dictionaryEntries = [];
             this._dictionaryEntryNodes = [];
+            this._entryInteractionListenersActive = false;
             this._elementOverflowController.clearElements();
             safePerformance.mark('display:_onStateChanged:clear:end');
             safePerformance.measure('display:_onStateChanged:clear', 'display:_onStateChanged:clear:start', 'display:_onStateChanged:clear:end');
@@ -1018,8 +1083,9 @@ export class Display extends EventDispatcher {
 
     /**
      * @param {MouseEvent} e
+     * @param {?Element} [sourceElement]
      */
-    async _onKanjiLookup(e) {
+    async _onKanjiLookup(e, sourceElement = null) {
         try {
             e.preventDefault();
             const {state} = this._history;
@@ -1029,7 +1095,7 @@ export class Display extends EventDispatcher {
             if (typeof url !== 'string') { url = window.location.href; }
             if (typeof documentTitle !== 'string') { documentTitle = document.title; }
             const optionsContext = this.getOptionsContext();
-            const element = /** @type {Element} */ (e.currentTarget);
+            const element = /** @type {Element} */ (sourceElement ?? e.currentTarget);
             let query = element.textContent;
             if (query === null) { query = ''; }
             const dictionaryEntries = await this._application.api.kanjiFind(query, optionsContext);
@@ -1181,10 +1247,11 @@ export class Display extends EventDispatcher {
 
     /**
      * @param {MouseEvent} e
+     * @param {?HTMLElement} [sourceElement]
      */
-    _onEntryClick(e) {
+    _onEntryClick(e, sourceElement = null) {
         if (e.button !== 0) { return; }
-        const node = /** @type {HTMLElement} */ (e.currentTarget);
+        const node = /** @type {HTMLElement} */ (sourceElement ?? e.currentTarget);
         const {index} = node.dataset;
         if (typeof index !== 'string') { return; }
         const indexNumber = Number.parseInt(index, 10);
@@ -1210,9 +1277,10 @@ export class Display extends EventDispatcher {
 
     /**
      * @param {MouseEvent} e
+     * @param {?HTMLElement} [sourceElement]
      */
-    _onMenuButtonClick(e) {
-        const node = /** @type {HTMLElement} */ (e.currentTarget);
+    _onMenuButtonClick(e, sourceElement = null) {
+        const node = /** @type {HTMLElement} */ (sourceElement ?? e.currentTarget);
 
         const menuContainerNode = /** @type {HTMLElement} */ (this._displayGenerator.instantiateTemplate('dictionary-entry-popup-menu'));
         /** @type {HTMLElement} */
@@ -1235,7 +1303,50 @@ export class Display extends EventDispatcher {
 
         this._menuContainer.appendChild(menuContainerNode);
         const popupMenu = new PopupMenu(node, menuContainerNode);
+        if (!this._menuButtonsWithCloseListener.has(node)) {
+            this._eventListeners.addEventListener(node, 'menuClose', this._onMenuButtonMenuCloseBind);
+            this._menuButtonsWithCloseListener.add(node);
+        }
         popupMenu.prepare();
+    }
+
+    /**
+     * @param {MouseEvent} e
+     */
+    _onDictionaryEntriesClick(e) {
+        if (e.button !== 0) { return; }
+
+        const target = e.target;
+        if (!(target instanceof Element)) { return; }
+
+        const kanjiLink = target.closest('.headword-kanji-link');
+        if (kanjiLink instanceof HTMLElement && this._container.contains(kanjiLink)) {
+            void this._onKanjiLookup(e, kanjiLink);
+            return;
+        }
+
+        const inflection = target.closest('.inflection[data-reason]');
+        if (inflection instanceof HTMLSpanElement && this._container.contains(inflection)) {
+            this._showInflectionNotification(inflection);
+            return;
+        }
+
+        const tag = target.closest('.tag-label');
+        if (tag instanceof HTMLElement && this._container.contains(tag)) {
+            this._showTagNotification(tag);
+            return;
+        }
+
+        const menuButton = target.closest('.action-button[data-action=menu]');
+        if (menuButton instanceof HTMLElement && this._container.contains(menuButton)) {
+            this._onMenuButtonClick(e, menuButton);
+            return;
+        }
+
+        const entry = target.closest('.entry');
+        if (entry instanceof HTMLElement && this._container.contains(entry)) {
+            this._onEntryClick(e, entry);
+        }
     }
 
     /**
@@ -1468,10 +1579,8 @@ export class Display extends EventDispatcher {
             changeHistory = true;
         }
 
-        let {dictionaryEntries} = content;
-        if (!Array.isArray(dictionaryEntries)) {
-            dictionaryEntries = null;
-        }
+        /** @type {?import('dictionary').DictionaryEntry[]} */
+        let dictionaryEntries = Array.isArray(content.dictionaryEntries) ? content.dictionaryEntries : null;
 
         let contentOriginValid = false;
         const {contentOrigin} = content;
@@ -1497,10 +1606,30 @@ export class Display extends EventDispatcher {
         }
 
         const hasEnabledDictionaries = this._options ? this._options.dictionaries.some(({enabled}) => enabled) : false;
+        const lookupResultCacheKey = this._createLookupResultCacheKey({
+            type,
+            query,
+            queryFull,
+            queryOffset,
+            primaryReading,
+            wildcardsEnabled,
+            optionsContext,
+        });
 
         if (dictionaryEntries === null) {
             safePerformance.mark('display:findDictionaryEntries:start');
-            dictionaryEntries = hasEnabledDictionaries && lookup && query.length > 0 ? await this._findDictionaryEntries(type === 'kanji', query, primaryReading, wildcardsEnabled, optionsContext) : [];
+            if (hasEnabledDictionaries && lookup && query.length > 0) {
+                const cachedDictionaryEntries = this._lookupResultCache.get(lookupResultCacheKey);
+                if (typeof cachedDictionaryEntries !== 'undefined') {
+                    dictionaryEntries = cachedDictionaryEntries;
+                    safePerformance.mark('display:findDictionaryEntries:cacheHit');
+                } else {
+                    dictionaryEntries = await this._findDictionaryEntries(type === 'kanji', query, primaryReading, wildcardsEnabled, optionsContext);
+                    this._lookupResultCache.set(lookupResultCacheKey, dictionaryEntries);
+                }
+            } else {
+                dictionaryEntries = [];
+            }
             safePerformance.mark('display:findDictionaryEntries:end');
             safePerformance.measure('display:findDictionaryEntries', 'display:findDictionaryEntries:start', 'display:findDictionaryEntries:end');
             if (this._setContentToken !== token) { return; }
@@ -1514,6 +1643,7 @@ export class Display extends EventDispatcher {
             this._replaceHistoryStateNoNavigate(state, content);
         }
 
+        dictionaryEntries = dictionaryEntries ?? [];
         this._dictionaryEntries = dictionaryEntries;
 
         safePerformance.mark('display:updateNavigationAuto:start');
@@ -1526,12 +1656,32 @@ export class Display extends EventDispatcher {
 
         const container = this._container;
         container.textContent = '';
+        this._registerEntryInteractionEventListeners();
 
         safePerformance.mark('display:contentUpdate:start');
         this._triggerContentUpdateStart();
+        safePerformance.mark('display:firstEntry:start');
 
-        let i = 0;
-        for (const dictionaryEntry of dictionaryEntries) {
+        /**
+         * @param {import('dictionary').DictionaryEntry} dictionaryEntry
+         * @param {number} index
+         * @returns {HTMLElement}
+         */
+        const createEntry = (dictionaryEntry, index) => {
+            const entry = (
+                dictionaryEntry.type === 'term' ?
+                    this._displayGenerator.createTermEntry(dictionaryEntry, this._dictionaryInfo) :
+                    this._displayGenerator.createKanjiEntry(dictionaryEntry, this._dictionaryInfo)
+            );
+            entry.dataset.index = `${index}`;
+            this._dictionaryEntryNodes.push(entry);
+            this._triggerContentUpdateEntry(dictionaryEntry, entry, index);
+            this._elementOverflowController.addElements(entry);
+            return entry;
+        };
+
+        const deferredEntriesFragment = document.createDocumentFragment();
+        for (const [i, dictionaryEntry] of dictionaryEntries.entries()) {
             safePerformance.mark('display:createEntry:start');
 
             if (i > 0) {
@@ -1541,23 +1691,19 @@ export class Display extends EventDispatcher {
 
             safePerformance.mark('display:createEntryReal:start');
 
-            const entry = (
-                dictionaryEntry.type === 'term' ?
-                this._displayGenerator.createTermEntry(dictionaryEntry, this._dictionaryInfo) :
-                this._displayGenerator.createKanjiEntry(dictionaryEntry, this._dictionaryInfo)
-            );
-            entry.dataset.index = `${i}`;
-            this._dictionaryEntryNodes.push(entry);
-            this._addEntryEventListeners(entry);
-            this._triggerContentUpdateEntry(dictionaryEntry, entry, i);
+            const entry = createEntry(dictionaryEntry, i);
             if (this._setContentToken !== token) { return; }
-            container.appendChild(entry);
+            if (i === 0) {
+                container.appendChild(entry);
+                safePerformance.mark('display:firstEntry:end');
+                safePerformance.measure('display:firstEntry', 'display:firstEntry:start', 'display:firstEntry:end');
+            } else {
+                deferredEntriesFragment.appendChild(entry);
+            }
 
             if (focusEntry === i) {
                 this._focusEntry(i, 0, false);
             }
-
-            this._elementOverflowController.addElements(entry);
 
             safePerformance.mark('display:createEntryReal:end');
             safePerformance.measure('display:createEntryReal', 'display:createEntryReal:start', 'display:createEntryReal:end');
@@ -1568,7 +1714,13 @@ export class Display extends EventDispatcher {
             if (i === 0) {
                 void this._contentManager.executeMediaRequests(); // prioritize loading media for first entry since it is visible
             }
-            ++i;
+        }
+        if (dictionaryEntries.length === 0) {
+            safePerformance.mark('display:firstEntry:end');
+            safePerformance.measure('display:firstEntry', 'display:firstEntry:start', 'display:firstEntry:end');
+        }
+        if (deferredEntriesFragment.childNodes.length > 0) {
+            container.appendChild(deferredEntriesFragment);
         }
         if (this._setContentToken !== token) { return; }
         void this._contentManager.executeMediaRequests();
@@ -1985,8 +2137,15 @@ export class Display extends EventDispatcher {
      * @param {import('settings').OptionsContext} optionsContext
      */
     async _setOptionsContextIfDifferent(optionsContext) {
-        if (deepEqual(this._optionsContext, optionsContext)) { return; }
+        if (this._optionsContextKey === this._serializeOptionsContext(optionsContext)) { return; }
         await this.setOptionsContext(optionsContext);
+    }
+
+    /** */
+    _registerEntryInteractionEventListeners() {
+        if (this._entryInteractionListenersActive) { return; }
+        this._eventListeners.addEventListener(this._container, 'click', this._onDictionaryEntriesClickBind);
+        this._entryInteractionListenersActive = true;
     }
 
     /**
@@ -2126,27 +2285,6 @@ export class Display extends EventDispatcher {
         textarea.select();
         document.execCommand('copy');
         parent.removeChild(textarea);
-    }
-
-    /**
-     * @param {HTMLElement} entry
-     */
-    _addEntryEventListeners(entry) {
-        const eventListeners = this._eventListeners;
-        eventListeners.addEventListener(entry, 'click', this._onEntryClickBind);
-        for (const node of entry.querySelectorAll('.headword-kanji-link')) {
-            eventListeners.addEventListener(node, 'click', this._onKanjiLookupBind);
-        }
-        for (const node of entry.querySelectorAll('.inflection[data-reason]')) {
-            eventListeners.addEventListener(node, 'click', this._onInflectionClickBind);
-        }
-        for (const node of entry.querySelectorAll('.tag-label')) {
-            eventListeners.addEventListener(node, 'click', this._onTagClickBind);
-        }
-        for (const node of entry.querySelectorAll('.action-button[data-action=menu]')) {
-            eventListeners.addEventListener(node, 'click', this._onMenuButtonClickBind);
-            eventListeners.addEventListener(node, 'menuClose', this._onMenuButtonMenuCloseBind);
-        }
     }
 
     /**
