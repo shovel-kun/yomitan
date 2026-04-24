@@ -117,6 +117,7 @@ export type EmbeddedGlobals = {
     chrome?: ChromeMockApi;
     CrossFrameAPI?: CrossFrameAPIConstructor;
     senderContext?: number;
+    runtimeBaseUrl?: string;
     tabId?: number;
     frameId?: number;
     top?: Window | null;

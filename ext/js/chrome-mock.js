@@ -51,6 +51,26 @@ function nativeStorageSave(key, value) {
     }
 }
 
+/**
+ * @returns {string}
+ */
+function getRuntimeOrigin() {
+    const runtimeBaseUrl = globals.runtimeBaseUrl;
+    if (typeof runtimeBaseUrl === 'string' && runtimeBaseUrl.length > 0) {
+        try {
+            return new URL(runtimeBaseUrl).origin;
+        } catch (error) {
+            log.error(error);
+        }
+    }
+
+    if (typeof location === 'object' && location !== null && typeof location.origin === 'string' && location.origin.length > 0) {
+        return location.origin;
+    }
+
+    return 'http://127.0.0.1:2453';
+}
+
 /** @type {import('ebireader-runtime').EmbeddedGlobals} */
 const globals = /** @type {import('ebireader-runtime').EmbeddedGlobals} */ (/** @type {unknown} */ (globalThis));
 /** @type {import('ebireader-runtime').ChromeMockApi} */
@@ -448,7 +468,7 @@ if (!hasChromeMockBrand()) {
                 const path = (typeof url === 'string' && url.length > 0) ?
                     (url.startsWith('/') ? url : `/${url}`) :
                     '/';
-                return `http://127.0.0.1:2453${path}`;
+                return `${getRuntimeOrigin()}${path}`;
             },
             getManifest() {
                 return /** @type {chrome.runtime.Manifest} */ ({
