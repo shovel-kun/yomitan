@@ -18,6 +18,7 @@
 import type * as DictionaryDatabase from './dictionary-database';
 import type * as DictionaryImporter from './dictionary-importer';
 import type * as DictionaryWorker from './dictionary-worker';
+import type * as Display from './display';
 import type * as Popup from './popup';
 import type * as Core from './core';
 import type {
@@ -40,6 +41,10 @@ export type DisplayPopupPositionParams = {
     sourceRects: Popup.Rect[];
 };
 
+export type HostPageName = 'settings' | 'search';
+
+export type SearchPageMode = 'full' | 'popup';
+
 export type BridgeApiSurface = {
     popupConnected: {
         params: void;
@@ -55,6 +60,35 @@ export type BridgeApiSurface = {
     };
     nativeResolvedLookup: {
         params: NativeResolvedLookupParams;
+        return: void;
+    };
+    nativeOpenHostPage: {
+        params: {
+            page: HostPageName;
+        };
+        return: boolean;
+    };
+    nativeSetSearchPageMode: {
+        params: {
+            mode: SearchPageMode;
+        };
+        return: void;
+    };
+    nativeUpdateSearchPageQuery: {
+        params: {
+            text: string;
+            animate: boolean;
+        };
+        return: void;
+    };
+    nativeSearchPageVisible: {
+        params: void;
+        return: boolean;
+    };
+    nativeSearchPopupMessage: {
+        params: {
+            message: Display.DirectApiMessageAny;
+        };
         return: void;
     };
 };
@@ -90,6 +124,14 @@ export type BridgeReadyApiMessageAny = {[name in BridgeReadyApiNames]: (
         {action: name, params?: never} :
         {action: name, params: BaseApiParams<BridgeReadyApiSurface[name]>}
 )}[BridgeReadyApiNames];
+
+export type EmbeddedPopupDirectApiMessage = Display.DirectApiMessageAny;
+
+export type NativeAnkiConnectResponse = {
+    ok: boolean;
+    status: number;
+    data: unknown;
+};
 
 type BackgroundApiSurface = {
     nativeImportDictionary: {

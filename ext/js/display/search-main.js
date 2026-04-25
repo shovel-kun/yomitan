@@ -17,6 +17,7 @@
  */
 
 import {Application} from '../application.js';
+import {installEmbeddedClientRuntime, RuntimeRole} from '../ebireader/bootstrap.js';
 import {DocumentFocusController} from '../dom/document-focus-controller.js';
 import {HotkeyHandler} from '../input/hotkey-handler.js';
 import {ModalController} from '../pages/settings/modal-controller.js';
@@ -28,6 +29,9 @@ import {Display} from './display.js';
 import {SearchActionPopupController} from './search-action-popup-controller.js';
 import {SearchDisplayController} from './search-display-controller.js';
 import {SearchPersistentStateController} from './search-persistent-state-controller.js';
+import {chrome} from '../chrome-mock.js';
+
+installEmbeddedClientRuntime(RuntimeRole.search, chrome.runtime);
 
 await Application.main(true, async (application) => {
     const documentFocusController = new DocumentFocusController('#search-textbox');
@@ -68,6 +72,8 @@ await Application.main(true, async (application) => {
     documentFocusController.focusElement();
 
     display.initializeState();
+
+    void chrome.runtime.sendMessage({action: 'searchReady'});
 
     document.documentElement.dataset.loaded = 'true';
 });

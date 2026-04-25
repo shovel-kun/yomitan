@@ -94,6 +94,24 @@ let CrossFrameAPI = globals.CrossFrameAPI;
  * }} RuntimeMessage
  */
 
+/**
+ * @typedef {{
+ *     __yomitanChromeMock: true;
+ *     tabs: {
+ *         create: import('ebireader-runtime').ChromeMockApi['tabs']['create'];
+ *         connect: import('ebireader-runtime').ChromeMockApi['tabs']['connect'];
+ *     };
+ *     declarativeNetRequest: import('ebireader-runtime').ChromeMockApi['declarativeNetRequest'];
+ *     scripting: import('ebireader-runtime').ChromeMockApi['scripting'];
+ *     runtime: import('ebireader-runtime').ChromeMockApi['runtime'];
+ *     lastError: import('ebireader-runtime').ChromeMockApi['lastError'];
+ *     PlatformOs: import('ebireader-runtime').ChromeMockApi['PlatformOs'];
+ *     permissions: import('ebireader-runtime').ChromeMockApi['permissions'];
+ *     i18n: import('ebireader-runtime').ChromeMockApi['i18n'];
+ *     storage: import('ebireader-runtime').ChromeMockApi['storage'];
+ * }} ChromeMockBaseApi
+ */
+
 if (!hasChromeMockBrand()) {
     class ChromeEvent {
         /**
@@ -325,13 +343,15 @@ if (!hasChromeMockBrand()) {
         }
     }
 
-    /** @type {import('ebireader-runtime').ChromeMockApi} */
+    /** @type {ChromeMockBaseApi} */
     const chromeMock = {
         __yomitanChromeMock: true,
         tabs: {
             create(createProperties, callback) {
                 const tab = /** @type {chrome.tabs.Tab} */ ({
                     id: 1,
+                    windowId: globals.windowId ?? 1,
+                    active: true,
                     url: typeof createProperties?.url === 'string' ? createProperties.url : '',
                 });
                 if (typeof callback === 'function') {
@@ -450,13 +470,6 @@ if (!hasChromeMockBrand()) {
                     },
                 );
             },
-            openOptionsPage(callback) {
-                if (typeof callback === 'function') {
-                    defer(callback);
-                    return;
-                }
-                return Promise.resolve();
-            },
             onInstalled: new ChromeEvent(),
             onConnect: new ChromeEvent(),
             connect(name) {
@@ -527,7 +540,6 @@ if (!hasChromeMockBrand()) {
                         'declarativeNetRequest',
                         'scripting',
                         'offscreen',
-                        'contextMenus',
                     ],
                     optional_permissions: ['clipboardRead', 'nativeMessaging'],
                     host_permissions: ['<all_urls>'],
@@ -536,7 +548,6 @@ if (!hasChromeMockBrand()) {
                             suggested_key: {default: 'Alt+Delete'},
                             description: 'Toggle text scanning on/off',
                         },
-                        openInfoPage: {description: 'Open the info page'},
                         openSettingsPage: {description: 'Open the settings page'},
                         openSearchPage: {
                             suggested_key: {default: 'Alt+Insert'},
@@ -679,7 +690,7 @@ if (!hasChromeMockBrand()) {
         },
     };
 
-    chrome = chromeMock;
+    chrome = /** @type {import('ebireader-runtime').ChromeMockApi} */ (/** @type {unknown} */ (chromeMock));
     globals.chrome = chrome;
 
     chrome.runtime.onMessage.addListener((message) => {

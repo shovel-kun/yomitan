@@ -46,24 +46,13 @@ export type MessageProgressData = {
     params: MessageProgressParams;
 };
 
-export type MessageGetImageDetailsData = {
-    action: 'getImageDetails';
-    params: MessageGetImageDetailsParams;
-};
-
 export type MessageCompleteParams<TResponseRaw = unknown> = Core.Response<TResponseRaw>;
 
 export type MessageProgressParams = {
     args: unknown[];
 };
 
-export type MessageGetImageDetailsParams = {
-    id: string;
-    content: ArrayBuffer;
-    mediaType: string;
-};
-
-export type MessageData<TResponseRaw = unknown> = MessageCompleteData<TResponseRaw> | MessageProgressData | MessageGetImageDetailsData;
+export type MessageData<TResponseRaw = unknown> = MessageCompleteData<TResponseRaw> | MessageProgressData;
 
 export type MessageCompleteResultSerialized = {
     result: DictionaryImporter.Summary | null;

@@ -25,12 +25,6 @@ import {stringReverse} from '../core/utilities.js';
 import {getFileExtensionFromImageMediaType, getImageMediaTypeFromFileName} from '../media/media-util.js';
 
 const ajvSchemas = /** @type {import('dictionary-importer').CompiledSchemaValidators} */ (/** @type {unknown} */ (ajvSchemas0));
-// TODO: Maybe use the no workers/streams version of https://gildas-lormeau.github.io/zip.js/
-//       So that we don't need to create files and read them which is slow
-// const BlobWriter = /** @type {typeof import('@zip.js/zip.js').BlobWriter} */ (/** @type {unknown} */ (BlobWriter0));
-// const TextWriter = /** @type {typeof import('@zip.js/zip.js').TextWriter} */ (/** @type {unknown} */ (TextWriter0));
-// const Uint8ArrayReader = /** @type {typeof import('@zip.js/zip.js').Uint8ArrayReader} */ (/** @type {unknown} */ (Uint8ArrayReader0));
-// const ZipReader = /** @type {typeof import('@zip.js/zip.js').ZipReader} */ (/** @type {unknown} */ (ZipReader0));
 /**
  * Native zip API (provided by the KMP host via QuickJS bindings).
  * @typedef {{
@@ -105,12 +99,9 @@ const INDEX_FILE_NAME = 'index.json';
 
 export class DictionaryImporter {
     /**
-     * @param {import('dictionary-importer-media-loader').GenericMediaLoader} mediaLoader
      * @param {import('dictionary-importer').OnProgressCallback} [onProgress]
      */
-    constructor(mediaLoader, onProgress) {
-        /** @type {import('dictionary-importer-media-loader').GenericMediaLoader} */
-        this._mediaLoader = mediaLoader;
+    constructor(onProgress) {
         /** @type {import('dictionary-importer').OnProgressCallback} */
         this._onProgress = typeof onProgress === 'function' ? onProgress : () => {};
         /** @type {import('dictionary-importer').ProgressData} */
@@ -480,16 +471,6 @@ export class DictionaryImporter {
             fileMap.set(name, {filename: name});
         }
         return fileMap;
-
-        // const zipFileReader = new Uint8ArrayReader(new Uint8Array(archiveContent));
-        // const zipReader = new ZipReader(zipFileReader);
-        // const zipEntries = await zipReader.getEntries();
-        // /** @type {import('dictionary-importer').ArchiveFileMap} */
-        // const fileMap = new Map();
-        // for (const entry of zipEntries) {
-        //     fileMap.set(entry.filename, entry);
-        // }
-        // return fileMap;
     }
 
     /**
@@ -688,177 +669,6 @@ export class DictionaryImporter {
      */
     _validateCss(css) {
         return css ? [] : [new Error('No styles found')];
-    }
-
-    /**
-     * @param {import('dictionary-data').TermGlossaryText|import('dictionary-data').TermGlossaryImage|import('dictionary-data').TermGlossaryStructuredContent} data
-     * @param {import('dictionary-database').DatabaseTermEntry} entry
-     * @param {import('dictionary-importer').ImportRequirement[]} requirements
-     * @returns {import('dictionary-data').TermGlossary}
-     * @throws {Error}
-     */
-    _formatDictionaryTermGlossaryObject(data, entry, requirements) {
-        switch (data.type) {
-            case 'text':
-                return data.text;
-            case 'image':
-                return this._formatDictionaryTermGlossaryImage(data, entry, requirements);
-            case 'structured-content':
-                return this._formatStructuredContent(data, entry, requirements);
-            default:
-                throw new Error(`Unhandled data type: ${/** @type {import('core').SerializableObject} */ (data).type}`);
-        }
-    }
-
-    /**
-     * @param {import('dictionary-data').TermGlossaryImage} data
-     * @param {import('dictionary-database').DatabaseTermEntry} entry
-     * @param {import('dictionary-importer').ImportRequirement[]} requirements
-     * @returns {import('dictionary-data').TermGlossaryImage}
-     */
-    _formatDictionaryTermGlossaryImage(data, entry, requirements) {
-        /** @type {import('dictionary-data').TermGlossaryImage} */
-        const target = {
-            type: 'image',
-            path: '', // Will be populated during requirement resolution
-        };
-        requirements.push({type: 'image', target, source: data, entry});
-        return target;
-    }
-
-    /**
-     * @param {import('dictionary-data').TermGlossaryStructuredContent} data
-     * @param {import('dictionary-database').DatabaseTermEntry} entry
-     * @param {import('dictionary-importer').ImportRequirement[]} requirements
-     * @returns {import('dictionary-data').TermGlossaryStructuredContent}
-     */
-    _formatStructuredContent(data, entry, requirements) {
-        const content = this._prepareStructuredContent(data.content, entry, requirements);
-        return {
-            type: 'structured-content',
-            content,
-        };
-    }
-
-    /**
-     * @param {import('structured-content').Content} content
-     * @param {import('dictionary-database').DatabaseTermEntry} entry
-     * @param {import('dictionary-importer').ImportRequirement[]} requirements
-     * @returns {import('structured-content').Content}
-     */
-    _prepareStructuredContent(content, entry, requirements) {
-        if (typeof content === 'string' || !(typeof content === 'object' && content !== null)) {
-            return content;
-        }
-        if (Array.isArray(content)) {
-            for (let i = 0, ii = content.length; i < ii; ++i) {
-                content[i] = this._prepareStructuredContent(content[i], entry, requirements);
-            }
-            return content;
-        }
-        const {tag} = content;
-        switch (tag) {
-            case 'img':
-                return this._prepareStructuredContentImage(content, entry, requirements);
-        }
-        const childContent = content.content;
-        if (typeof childContent !== 'undefined') {
-            content.content = this._prepareStructuredContent(childContent, entry, requirements);
-        }
-        return content;
-    }
-
-    /**
-     * @param {import('structured-content').ImageElement} content
-     * @param {import('dictionary-database').DatabaseTermEntry} entry
-     * @param {import('dictionary-importer').ImportRequirement[]} requirements
-     * @returns {import('structured-content').ImageElement}
-     */
-    _prepareStructuredContentImage(content, entry, requirements) {
-        /** @type {import('structured-content').ImageElement} */
-        const target = {
-            tag: 'img',
-            path: '', // Will be populated during requirement resolution
-        };
-        requirements.push({type: 'structured-content-image', target, source: content, entry});
-        return target;
-    }
-
-    /**
-     * @param {import('dictionary-importer').ImportRequirement[]} requirements
-     * @param {import('dictionary-importer').ArchiveFileMap} fileMap
-     * @returns {Promise<{media: (import('dictionary-database').MediaDataArrayBufferContent | import('dictionary-database').MediaDataStringContent)[]}>}
-     */
-    async _resolveAsyncRequirements(requirements, fileMap) {
-        /** @type {Map<string, import('dictionary-database').MediaDataArrayBufferContent | import('dictionary-database').MediaDataStringContent>} */
-        const media = new Map();
-        /** @type {import('dictionary-importer').ImportRequirementContext} */
-        const context = {fileMap, media};
-
-        for (const requirement of requirements) {
-            await this._resolveAsyncRequirement(context, requirement);
-        }
-
-        return {
-            media: [...media.values()],
-        };
-    }
-
-    /**
-     * @param {import('dictionary-importer').ImportRequirementContext} context
-     * @param {import('dictionary-importer').ImportRequirement} requirement
-     */
-    async _resolveAsyncRequirement(context, requirement) {
-        switch (requirement.type) {
-            case 'image':
-                await this._resolveDictionaryTermGlossaryImage(
-                    context,
-                    requirement.target,
-                    requirement.source,
-                    requirement.entry,
-                );
-                break;
-            case 'structured-content-image':
-                await this._resolveStructuredContentImage(
-                    context,
-                    requirement.target,
-                    requirement.source,
-                    requirement.entry,
-                );
-                break;
-            default:
-                return;
-        }
-    }
-
-    /**
-     * @param {import('dictionary-importer').ImportRequirementContext} context
-     * @param {import('dictionary-data').TermGlossaryImage} target
-     * @param {import('dictionary-data').TermGlossaryImage} source
-     * @param {import('dictionary-database').DatabaseTermEntry} entry
-     */
-    async _resolveDictionaryTermGlossaryImage(context, target, source, entry) {
-        await this._createImageData(context, target, source, entry);
-    }
-
-    /**
-     * @param {import('dictionary-importer').ImportRequirementContext} context
-     * @param {import('structured-content').ImageElement} target
-     * @param {import('structured-content').ImageElement} source
-     * @param {import('dictionary-database').DatabaseTermEntry} entry
-     */
-    async _resolveStructuredContentImage(context, target, source, entry) {
-        const {
-            verticalAlign,
-            border,
-            borderRadius,
-            sizeUnits,
-        } = source;
-        await this._createImageData(context, target, source, entry);
-        if (typeof verticalAlign === 'string') { target.verticalAlign = verticalAlign; }
-        if (typeof border === 'string') { target.border = border; }
-        if (typeof borderRadius === 'string') { target.borderRadius = borderRadius; }
-        if (typeof sizeUnits === 'string') { target.sizeUnits = sizeUnits; }
     }
 
     /**
@@ -1152,38 +962,6 @@ export class DictionaryImporter {
                 if (typeof entries !== 'undefined') {
                     entries.push(fileEntry);
                     break;
-                }
-            }
-        }
-        return results;
-    }
-
-    /**
-     * @template [TEntry=unknown]
-     * @template [TResult=unknown]
-     * @param {import('dictionary-importer').ArchiveEntry[]} files
-     * @param {(entry: TEntry, dictionaryTitle: string) => TResult} convertEntry
-     * @param {string} dictionaryTitle
-     * @returns {Promise<TResult[]>}
-     */
-    async _readFileSequence(files, convertEntry, dictionaryTitle) {
-        const results = [];
-        for (const file of files) {
-            const content = getNativeZip().readEntryText(this._archiveUri, file.filename);
-            let entries;
-
-            try {
-                /** @type {unknown} */
-                entries = parseJson(content);
-            } catch (error) {
-                if (error instanceof Error) {
-                    throw new Error(error.message + ` in '${file.filename}'`);
-                }
-            }
-
-            if (Array.isArray(entries)) {
-                for (const entry of /** @type {TEntry[]} */ (entries)) {
-                    results.push(convertEntry(entry, dictionaryTitle));
                 }
             }
         }

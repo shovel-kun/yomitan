@@ -17,8 +17,6 @@
  */
 import {AccessibilityController} from '../accessibility/accessibility-controller.js';
 import {AnkiConnect} from '../comm/anki-connect.js';
-import {ClipboardMonitor} from '../comm/clipboard-monitor.js';
-import {ClipboardReader} from '../comm/clipboard-reader.js';
 import {Mecab} from '../comm/mecab.js';
 import {YomitanApi} from '../comm/yomitan-api.js';
 import {createApiMap, getApiMapHandler, invokeApiMapHandler} from '../core/api-map.js';
@@ -32,17 +30,16 @@ import {generateAnkiNoteMediaFileName, INVALID_NOTE_ID, isNoteDataValid, mediaFi
 import {arrayBufferToBase64} from '../data/array-buffer-util.js';
 import {OptionsUtil} from '../data/options-util.js';
 import {getAllPermissions, hasPermissions, hasRequiredPermissionsForOptions} from '../data/permissions-util.js';
-import {DictionaryDatabase} from '../dictionary/dictionary-database.js';
 import {DictionaryWorker} from '../dictionary/dictionary-worker.js';
+import {createEmbeddedBackgroundServices, prepareEmbeddedBackgroundMessageBridge} from '../ebireader/background-runtime.js';
+import {sendNativeOpenHostPage, sendNativeSetSearchPageMode, sendNativeUpdateSearchPageQuery} from '../ebireader/host-api.js';
 import {Environment} from '../extension/environment.js';
 import {CacheMap} from '../general/cache-map.js';
 import {ObjectPropertyAccessor} from '../general/object-property-accessor.js';
 import {distributeFuriganaInflected, isCodePointJapanese, convertKatakanaToHiragana as jpConvertKatakanaToHiragana} from '../language/ja/japanese.js';
 import {getLanguageSummaries, isTextLookupWorthy} from '../language/languages.js';
-import {Translator} from '../language/translator.js';
 import {AudioDownloader} from '../media/audio-downloader.js';
 import {getFileExtensionFromAudioMediaType, getFileExtensionFromImageMediaType} from '../media/media-util.js';
-import {ClipboardReaderProxy, DictionaryDatabaseProxy, OffscreenProxy, TranslatorProxy} from './offscreen-proxy.js';
 import {createSchema, normalizeContext} from './profile-conditions-util.js';
 import {RequestBuilder} from './request-builder.js';
 import {injectStylesheet} from './script-manager.js';
@@ -65,32 +62,17 @@ export class Backend {
         /** @type {Mecab} */
         this._mecab = new Mecab();
 
-        if (!chrome.offscreen) {
-            /** @type {?OffscreenProxy} */
-            this._offscreen = null;
-            /** @type {DictionaryDatabase|DictionaryDatabaseProxy} */
-            this._dictionaryDatabase = new DictionaryDatabase();
-            /** @type {Translator|TranslatorProxy} */
-            this._translator = new Translator(this._dictionaryDatabase);
-            /** @type {ClipboardReader|ClipboardReaderProxy} */
-            this._clipboardReader = new ClipboardReader(
-                (typeof document === 'object' && document !== null ? document : null),
-                '#clipboard-paste-target',
-                '#clipboard-rich-content-paste-target',
-            );
-        } else {
-            /** @type {?OffscreenProxy} */
-            this._offscreen = new OffscreenProxy(webExtension);
-            /** @type {DictionaryDatabase|DictionaryDatabaseProxy} */
-            this._dictionaryDatabase = new DictionaryDatabaseProxy(this._offscreen);
-            /** @type {Translator|TranslatorProxy} */
-            this._translator = new TranslatorProxy(this._offscreen);
-            /** @type {ClipboardReader|ClipboardReaderProxy} */
-            this._clipboardReader = new ClipboardReaderProxy(this._offscreen);
-        }
-
-        /** @type {ClipboardMonitor} */
-        this._clipboardMonitor = new ClipboardMonitor(this._clipboardReader);
+        const backgroundServices = createEmbeddedBackgroundServices(webExtension);
+        /** @type {import('./offscreen-proxy.js').OffscreenProxy | null} */
+        this._offscreen = backgroundServices.offscreen;
+        /** @type {import('../dictionary/dictionary-database.js').DictionaryDatabase | import('./offscreen-proxy.js').DictionaryDatabaseProxy} */
+        this._dictionaryDatabase = backgroundServices.dictionaryDatabase;
+        /** @type {import('../language/translator.js').Translator | import('./offscreen-proxy.js').TranslatorProxy} */
+        this._translator = backgroundServices.translator;
+        /** @type {import('../comm/clipboard-reader.js').ClipboardReader | import('./offscreen-proxy.js').ClipboardReaderProxy} */
+        this._clipboardReader = backgroundServices.clipboardReader;
+        /** @type {import('../comm/clipboard-monitor.js').ClipboardMonitor} */
+        this._clipboardMonitor = backgroundServices.clipboardMonitor;
         /** @type {?import('settings').Options} */
         this._options = null;
         /** @type {import('../data/json-schema.js').JsonSchema[]} */
@@ -109,11 +91,6 @@ export class Backend {
         this._optionsUtil = new OptionsUtil();
         /** @type {AccessibilityController} */
         this._accessibilityController = new AccessibilityController();
-
-        /** @type {?number} */
-        this._searchPopupTabId = null;
-        /** @type {?Promise<{tab: chrome.tabs.Tab, created: boolean}>} */
-        this._searchPopupTabCreatePromise = null;
 
         /** @type {boolean} */
         this._isPrepared = false;
@@ -178,8 +155,6 @@ export class Backend {
             ['modifySettings',               this._onApiModifySettings.bind(this)],
             ['getSettings',                  this._onApiGetSettings.bind(this)],
             ['setAllSettings',               this._onApiSetAllSettings.bind(this)],
-            ['getOrCreateSearchPopup',       this._onApiGetOrCreateSearchPopup.bind(this)],
-            ['isTabSearchPopup',             this._onApiIsTabSearchPopup.bind(this)],
             ['triggerDatabaseUpdated',       this._onApiTriggerDatabaseUpdated.bind(this)],
             ['testMecab',                    this._onApiTestMecab.bind(this)],
             ['testYomitanApi',               this._onApiTestYomitanApi.bind(this)],
@@ -209,7 +184,6 @@ export class Backend {
         /** @type {Map<string, (params?: import('core').SerializableObject) => void>} */
         this._commandHandlers = new Map(/** @type {[name: string, handler: (params?: import('core').SerializableObject) => void][]} */ ([
             ['toggleTextScanning', this._onCommandToggleTextScanning.bind(this)],
-            ['openInfoPage', this._onCommandOpenInfoPage.bind(this)],
             ['openSettingsPage', this._onCommandOpenSettingsPage.bind(this)],
             ['openSearchPage', this._onCommandOpenSearchPage.bind(this)],
             ['openPopupWindow', this._onCommandOpenPopupWindow.bind(this)],
@@ -263,11 +237,6 @@ export class Backend {
         const onMessage = this._onMessageWrapper.bind(this);
         chrome.runtime.onMessage.addListener(onMessage);
 
-        // On Chrome, this is for receiving messages sent with navigator.serviceWorker, which has the benefit of being able to transfer objects, but doesn't accept callbacks
-        // TODO: Investigate if this is important.
-        // (/** @type {ServiceWorkerGlobalScope & typeof globalThis} */ (globalThis)).addEventListener('message', this._onPmMessage.bind(this));
-        // (/** @type {ServiceWorkerGlobalScope & typeof globalThis} */ (globalThis)).addEventListener('messageerror', this._onPmMessageError.bind(this));
-
         if (this._canObservePermissionsChanges()) {
             const onPermissionsChanged = this._onWebExtensionEventWrapper(this._onPermissionsChanged.bind(this));
             chrome.permissions.onAdded.addListener(onPermissionsChanged);
@@ -314,19 +283,7 @@ export class Backend {
                 await this._offscreen.prepare();
             }
             this._clipboardReader.browser = this._environment.getInfo().browser;
-
-            // if this is Firefox and therefore not running in Service Worker, we need to use a SharedWorker to setup a MessageChannel to postMessage with the popup
-            // if (self.constructor.name === 'Window') {
-            //     const sharedWorkerBridge = new SharedWorker(new URL('../comm/shared-worker-bridge.js', import.meta.url), {type: 'module'});
-            //     sharedWorkerBridge.port.postMessage({action: 'registerBackendPort'});
-            //     sharedWorkerBridge.port.addEventListener('message', (/** @type {MessageEvent} */ e) => {
-            //         // connectToBackend2
-            //         e.ports[0].onmessage = this._onPmMessage.bind(this);
-            //     });
-            //     sharedWorkerBridge.port.addEventListener('messageerror', this._onPmMessageError.bind(this));
-            //     sharedWorkerBridge.port.start();
-            // }
-            // Above commented out because we will always use Chrome
+            prepareEmbeddedBackgroundMessageBridge(this._onPmMessage.bind(this), this._onPmMessageError.bind(this));
 
             try {
                 await this._dictionaryDatabase.prepare();
@@ -341,15 +298,6 @@ export class Backend {
             this._options = await this._optionsUtil.load();
 
             this._applyOptions('background');
-
-            // TODO: 'The omnibox API allows you to register a keyword with Google Chrome's address bar, which is also known as the omnibox'
-            // So basically we don't need this.
-            // this._attachOmniboxListener();
-
-            const options = this._getProfileOptions({current: true}, false);
-            if (options.general.showGuide) {
-                void this._openWelcomeGuidePageOnce();
-            }
 
             this._clipboardMonitor.on('change', this._onClipboardTextChange.bind(this));
 
@@ -372,9 +320,6 @@ export class Backend {
      * @param {import('clipboard-monitor').EventArgument<'change'>} details
      */
     async _onClipboardTextChange({text}) {
-        // Only update if tab does not exist
-        if (await this._tabExists('/search.html')) { return; }
-
         const {
             general: {language},
             clipboard: {maximumSearchLength},
@@ -383,17 +328,11 @@ export class Backend {
         if (text.length > maximumSearchLength) {
             text = text.substring(0, maximumSearchLength);
         }
-        try {
-            const {tab, created} = await this._getOrCreateSearchPopupWrapper();
-            const {id} = tab;
-            if (typeof id !== 'number') {
-                throw new Error('Tab does not have an id');
-            }
-            await this._focusTab(tab);
-            await this._updateSearchQuery(id, text, !created);
-        } catch (e) {
-            // NOP
-        }
+        await this._openSearchHostPage({
+            mode: 'popup',
+            text,
+            animate: false,
+        });
     }
 
     /**
@@ -1042,29 +981,6 @@ export class Backend {
         await this._saveOptions(source);
     }
 
-    /** @type {import('api').ApiHandlerNoExtraArgs<'getOrCreateSearchPopup'>} */
-    async _onApiGetOrCreateSearchPopup({focus = false, text}) {
-        const {tab, created} = await this._getOrCreateSearchPopupWrapper();
-        if (focus === true || (focus === 'ifCreated' && created)) {
-            await this._focusTab(tab);
-        }
-        if (typeof text === 'string') {
-            const {id} = tab;
-            if (typeof id === 'number') {
-                await this._updateSearchQuery(id, text, !created);
-            }
-        }
-        const {id} = tab;
-        return {tabId: typeof id === 'number' ? id : null, windowId: tab.windowId};
-    }
-
-    /** @type {import('api').ApiHandler<'isTabSearchPopup'>} */
-    async _onApiIsTabSearchPopup({tabId}) {
-        const baseUrl = chrome.runtime.getURL('/search.html');
-        const tab = typeof tabId === 'number' ? await this._checkTabUrl(tabId, (url) => url !== null && url.startsWith(baseUrl)) : null;
-        return (tab !== null);
-    }
-
     /** @type {import('api').ApiHandler<'triggerDatabaseUpdated'>} */
     _onApiTriggerDatabaseUpdated({type, cause}) {
         this._triggerDatabaseUpdated(type, cause);
@@ -1238,84 +1154,29 @@ export class Backend {
      * @param {undefined|{mode: import('backend').Mode, query?: string}} params
      */
     async _onCommandOpenSearchPage(params) {
-        /** @type {import('backend').Mode} */
-        let mode = 'existingOrNewTab';
+        /** @type {import('ebireader-host-api').SearchPageMode} */
+        let mode = 'full';
         let query = '';
         if (typeof params === 'object' && params !== null) {
-            mode = this._normalizeOpenSettingsPageMode(params.mode, mode);
+            mode = params.mode === 'popup' ? 'popup' : 'full';
             const paramsQuery = params.query;
             if (typeof paramsQuery === 'string') { query = paramsQuery; }
         }
-
-        const baseUrl = chrome.runtime.getURL('/search.html');
-        /** @type {{[key: string]: string}} */
-        const queryParams = {};
-        if (query.length > 0) { queryParams.query = query; }
-        const queryString = new URLSearchParams(queryParams).toString();
-        let queryUrl = baseUrl;
-        if (queryString.length > 0) {
-            queryUrl += `?${queryString}`;
-        }
-
-        /** @type {import('backend').FindTabsPredicate} */
-        const predicate = ({url}) => {
-            if (url === null || !url.startsWith(baseUrl)) { return false; }
-            const parsedUrl = new URL(url);
-            const parsedBaseUrl = `${parsedUrl.origin}${parsedUrl.pathname}`;
-            const parsedMode = parsedUrl.searchParams.get('mode');
-            return parsedBaseUrl === baseUrl && (parsedMode === mode || (!parsedMode && mode === 'existingOrNewTab'));
-        };
-
-        const openInTab = async () => {
-            const tabInfo = /** @type {?import('backend').TabInfo} */ (await this._findTabs(1000, false, predicate, false));
-            if (tabInfo !== null) {
-                const {tab} = tabInfo;
-                const {id} = tab;
-                if (typeof id === 'number') {
-                    await this._focusTab(tab);
-                    if (queryParams.query) {
-                        await this._updateSearchQuery(id, queryParams.query, true);
-                    }
-                    return true;
-                }
-            }
-            return false;
-        };
-
-        switch (mode) {
-            case 'existingOrNewTab':
-                try {
-                    if (await openInTab()) { return; }
-                } catch (e) {
-                    // NOP
-                }
-                await this._createTab(queryUrl);
-                return;
-            case 'newTab':
-                await this._createTab(queryUrl);
-                return;
-            case 'popup':
-                return;
-        }
-    }
-
-    /**
-     * @returns {Promise<void>}
-     */
-    async _onCommandOpenInfoPage() {
-        await this._openInfoPage();
+        await this._openSearchHostPage({
+            mode,
+            text: query,
+            animate: query.length > 0,
+        });
     }
 
     /**
      * @param {undefined|{mode: import('backend').Mode}} params
      */
     async _onCommandOpenSettingsPage(params) {
-        /** @type {import('backend').Mode} */
-        let mode = 'existingOrNewTab';
         if (typeof params === 'object' && params !== null) {
-            mode = this._normalizeOpenSettingsPageMode(params.mode, mode);
+            this._normalizeOpenSettingsPageMode(params.mode, 'existingOrNewTab');
         }
-        await this._openSettingsPage(mode);
+        await sendNativeOpenHostPage(chrome.runtime, {page: 'settings'});
     }
 
     /**
@@ -1338,7 +1199,7 @@ export class Backend {
      * @returns {Promise<void>}
      */
     async _onCommandOpenPopupWindow() {
-        await this._onApiGetOrCreateSearchPopup({focus: true});
+        await this._openSearchHostPage({mode: 'popup'});
     }
 
     // Utilities
@@ -1364,188 +1225,15 @@ export class Backend {
     }
 
     /**
-     * @returns {Promise<{tab: chrome.tabs.Tab, created: boolean}>}
-     */
-    _getOrCreateSearchPopupWrapper() {
-        if (this._searchPopupTabCreatePromise === null) {
-            const promise = this._getOrCreateSearchPopup();
-            this._searchPopupTabCreatePromise = promise;
-            void promise.then(() => { this._searchPopupTabCreatePromise = null; });
-        }
-        return this._searchPopupTabCreatePromise;
-    }
-
-    /**
-     * @returns {Promise<{tab: chrome.tabs.Tab, created: boolean}>}
-     */
-    async _getOrCreateSearchPopup() {
-        // Use existing tab
-        const baseUrl = chrome.runtime.getURL('/search.html');
-        /**
-         * @param {?string} url
-         * @returns {boolean}
-         */
-        const urlPredicate = (url) => url !== null && url.startsWith(baseUrl);
-        if (this._searchPopupTabId !== null) {
-            const tab = await this._checkTabUrl(this._searchPopupTabId, urlPredicate);
-            if (tab !== null) {
-                return {tab, created: false};
-            }
-            this._searchPopupTabId = null;
-        }
-
-        // Find existing tab
-        const existingTabInfo = await this._findSearchPopupTab(urlPredicate);
-        if (existingTabInfo !== null) {
-            const existingTab = existingTabInfo.tab;
-            const {id} = existingTab;
-            if (typeof id === 'number') {
-                this._searchPopupTabId = id;
-                return {tab: existingTab, created: false};
-            }
-        }
-
-        // chrome.windows not supported (e.g. on Firefox mobile)
-        if (!isObjectNotArray(chrome.windows)) {
-            throw new Error('Window creation not supported');
-        }
-
-        // Create a new window
-        const options = this._getProfileOptions({current: true}, false);
-        const createData = this._getSearchPopupWindowCreateData(baseUrl, options);
-        const {popupWindow: {windowState}} = options;
-        const popupWindow = await this._createWindow(createData);
-        if (windowState !== 'normal' && typeof popupWindow.id === 'number') {
-            await this._updateWindow(popupWindow.id, {state: windowState});
-        }
-
-        const {tabs} = popupWindow;
-        if (!Array.isArray(tabs) || tabs.length === 0) {
-            throw new Error('Created window did not contain a tab');
-        }
-
-        const tab = tabs[0];
-        const {id} = tab;
-        if (typeof id !== 'number') {
-            throw new Error('Tab does not have an id');
-        }
-        await this._waitUntilTabFrameIsReady(id, 0, 2000);
-
-        await this._sendMessageTabPromise(
-            id,
-            {action: 'searchDisplayControllerSetMode', params: {mode: 'popup'}},
-            {frameId: 0},
-        );
-
-        this._searchPopupTabId = id;
-        return {tab, created: true};
-    }
-
-    /**
-     * @param {(url: ?string) => boolean} urlPredicate
-     * @returns {Promise<?import('backend').TabInfo>}
-     */
-    async _findSearchPopupTab(urlPredicate) {
-        /** @type {import('backend').FindTabsPredicate} */
-        const predicate = async ({url, tab}) => {
-            const {id} = tab;
-            if (typeof id === 'undefined' || !urlPredicate(url)) { return false; }
-            try {
-                const mode = await this._sendMessageTabPromise(
-                    id,
-                    {action: 'searchDisplayControllerGetMode'},
-                    {frameId: 0},
-                );
-                return mode === 'popup';
-            } catch (e) {
-                return false;
-            }
-        };
-        return /** @type {?import('backend').TabInfo} */ (await this._findTabs(1000, false, predicate, true));
-    }
-
-    /**
-     * @param {string} urlParam
-     * @returns {Promise<boolean>}
-     */
-    async _tabExists(urlParam) {
-        const baseUrl = chrome.runtime.getURL(urlParam);
-        const urlPredicate = (/** @type {?string} */ url) => url !== null && url.startsWith(baseUrl);
-        return await this._findSearchPopupTab(urlPredicate) !== null;
-    }
-
-    /**
-     * @param {string} url
-     * @param {import('settings').ProfileOptions} options
-     * @returns {chrome.windows.CreateData}
-     */
-    _getSearchPopupWindowCreateData(url, options) {
-        const {popupWindow: {width, height, left, top, useLeft, useTop, windowType}} = options;
-        return {
-            url,
-            width,
-            height,
-            left: useLeft ? left : void 0,
-            top: useTop ? top : void 0,
-            type: windowType,
-            state: 'normal',
-        };
-    }
-
-    /**
-     * @param {chrome.windows.CreateData} createData
-     * @returns {Promise<chrome.windows.Window>}
-     */
-    _createWindow(createData) {
-        return new Promise((resolve, reject) => {
-            chrome.windows.create(
-                createData,
-                (result) => {
-                    const error = chrome.runtime.lastError;
-                    if (error) {
-                        reject(new Error(error.message));
-                    } else {
-                        resolve(/** @type {chrome.windows.Window} */ (result));
-                    }
-                },
-            );
-        });
-    }
-
-    /**
-     * @param {number} windowId
-     * @param {chrome.windows.UpdateInfo} updateInfo
-     * @returns {Promise<chrome.windows.Window>}
-     */
-    _updateWindow(windowId, updateInfo) {
-        return new Promise((resolve, reject) => {
-            chrome.windows.update(
-                windowId,
-                updateInfo,
-                (result) => {
-                    const error = chrome.runtime.lastError;
-                    if (error) {
-                        reject(new Error(error.message));
-                    } else {
-                        resolve(result);
-                    }
-                },
-            );
-        });
-    }
-
-    /**
-     * @param {number} tabId
-     * @param {string} text
-     * @param {boolean} animate
+     * @param {{mode?: import('ebireader-host-api').SearchPageMode, text?: string, animate?: boolean}} details
      * @returns {Promise<void>}
      */
-    async _updateSearchQuery(tabId, text, animate) {
-        await this._sendMessageTabPromise(
-            tabId,
-            {action: 'searchDisplayControllerUpdateSearchQuery', params: {text, animate}},
-            {frameId: 0},
-        );
+    async _openSearchHostPage({mode = 'full', text, animate = false} = {}) {
+        await sendNativeOpenHostPage(chrome.runtime, {page: 'search'});
+        await sendNativeSetSearchPageMode(chrome.runtime, {mode});
+        if (typeof text === 'string' && text.length > 0) {
+            await sendNativeUpdateSearchPageQuery(chrome.runtime, {text, animate});
+        }
     }
 
     /**
@@ -1574,53 +1262,11 @@ export class Backend {
             this._clipboardMonitor.stop();
         }
 
-        // NOTE: We don't need this because we don't have a context menu.
-        // this._setupContextMenu(options);
-
         void this._accessibilityController.update(this._getOptionsFull(false));
 
         this._textParseCache.clear();
 
         this._sendMessageAllTabsIgnoreResponse({action: 'applicationOptionsUpdated', params: {source}});
-    }
-
-    /**
-     * @param {import('settings').ProfileOptions} options
-     */
-    _setupContextMenu(options) {
-        try {
-            if (!chrome.contextMenus) { return; }
-
-            if (options.general.enableContextMenuScanSelected) {
-                chrome.contextMenus.create({
-                    id: 'yomitan_lookup',
-                    title: 'Lookup in Yomitan',
-                    contexts: ['selection'],
-                }, () => this._checkLastError(chrome.runtime.lastError));
-                chrome.contextMenus.onClicked.addListener((info) => {
-                    if (info.selectionText) {
-                        this._sendMessageAllTabsIgnoreResponse({action: 'frontendScanSelectedText'});
-                    }
-                });
-            } else {
-                chrome.contextMenus.remove('yomitan_lookup', () => this._checkLastError(chrome.runtime.lastError));
-            }
-        } catch (e) {
-            log.error(e);
-        }
-    }
-
-    /** */
-    _attachOmniboxListener() {
-        try {
-            if (!chrome.omnibox) { return; }
-            chrome.omnibox.onInputEntered.addListener((text) => {
-                const newURL = 'search.html?query=' + encodeURIComponent(text);
-                void chrome.tabs.create({url: newURL});
-            });
-        } catch (e) {
-            log.error(e);
-        }
     }
 
     /**
@@ -2175,50 +1821,6 @@ export class Backend {
     }
 
     /**
-     * @param {chrome.tabs.Tab} tab
-     */
-    async _focusTab(tab) {
-        await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
-            const {id} = tab;
-            if (typeof id !== 'number') {
-                reject(new Error('Cannot focus a tab without an id'));
-                return;
-            }
-            chrome.tabs.update(id, {active: true}, () => {
-                const e = chrome.runtime.lastError;
-                if (e) {
-                    reject(new Error(e.message));
-                } else {
-                    resolve();
-                }
-            });
-        }));
-
-        if (!(typeof chrome.windows === 'object' && chrome.windows !== null)) {
-            // Windows not supported (e.g. on Firefox mobile)
-            return;
-        }
-
-        try {
-            const tabWindow = await this._getWindow(tab.windowId);
-            if (!tabWindow.focused) {
-                await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
-                    chrome.windows.update(tab.windowId, {focused: true}, () => {
-                        const e = chrome.runtime.lastError;
-                        if (e) {
-                            reject(new Error(e.message));
-                        } else {
-                            resolve();
-                        }
-                    });
-                }));
-            }
-        } catch (e) {
-            // Edge throws exception for no reason here.
-        }
-    }
-
-    /**
      * @param {number} windowId
      * @returns {Promise<chrome.windows.Window>}
      */
@@ -2289,38 +1891,27 @@ export class Backend {
     }
 
     /**
+     * @param {number} tabId
      * @param {import('application').ApiMessageAny} message
-     * @returns {void}
+     * @param {chrome.tabs.MessageSendOptions} options
      */
-    _sendRuntimeMessageIgnoreResponse(message) {
+    _sendMessageTabIgnoreResponse(tabId, message, options) {
         const callback = () => this._checkLastError(chrome.runtime.lastError);
-        chrome.runtime.sendMessage(message, callback);
-    }
-
-    /**
-     * @param {number} _tabId
-     * @param {import('application').ApiMessageAny} message
-     * @param {chrome.tabs.MessageSendOptions} _options
-     */
-    _sendMessageTabIgnoreResponse(_tabId, message, _options) {
-        // NOTE: There are no tabs in EbiReader, so just use chrom.runtime.sendMessage
-        this._sendRuntimeMessageIgnoreResponse(message);
+        chrome.tabs.sendMessage(tabId, message, options, callback);
     }
 
     /**
      * @param {import('application').ApiMessageAny} message
      */
     _sendMessageAllTabsIgnoreResponse(message) {
-        // NOTE: There are no tabs in EbiReader, so just use chrom.runtime.sendMessage
-        // TODO: Implement tabs in chrome mock.
-        this._sendRuntimeMessageIgnoreResponse(message);
-        // chrome.tabs.query({}, (tabs) => {
-        //     for (const tab of tabs) {
-        //         const {id} = tab;
-        //         if (typeof id !== 'number') { continue; }
-        //         chrome.tabs.sendMessage(id, message, callback);
-        //     }
-        // });
+        const callback = () => this._checkLastError(chrome.runtime.lastError);
+        chrome.tabs.query({}, (tabs) => {
+            for (const tab of tabs) {
+                const {id} = tab;
+                if (typeof id !== 'number') { continue; }
+                chrome.tabs.sendMessage(id, message, callback);
+            }
+        });
     }
 
     /**
@@ -2871,79 +2462,6 @@ export class Backend {
             textReplacements.unshift(null);
         }
         return textReplacements;
-    }
-
-    /**
-     * @returns {Promise<void>}
-     */
-    async _openWelcomeGuidePageOnce() {
-        const result = await chrome.storage.session.get(['openedWelcomePage']);
-        if (!result.openedWelcomePage) {
-            await Promise.all([
-                this._openWelcomeGuidePage(),
-                chrome.storage.session.set({openedWelcomePage: true}),
-            ]);
-        }
-    }
-
-    /**
-     * @returns {Promise<void>}
-     */
-    async _openWelcomeGuidePage() {
-        await this._createTab(chrome.runtime.getURL('/welcome.html'));
-    }
-
-    /**
-     * @returns {Promise<void>}
-     */
-    async _openInfoPage() {
-        await this._createTab(chrome.runtime.getURL('/info.html'));
-    }
-
-    /**
-     * @param {import('backend').Mode} mode
-     */
-    async _openSettingsPage(mode) {
-        const manifest = chrome.runtime.getManifest();
-        const optionsUI = manifest.options_ui;
-        if (typeof optionsUI === 'undefined') { throw new Error('Failed to find options_ui'); }
-        const {page} = optionsUI;
-        if (typeof page === 'undefined') { throw new Error('Failed to find options_ui.page'); }
-        const url = chrome.runtime.getURL(page);
-        switch (mode) {
-            case 'existingOrNewTab':
-                await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
-                    chrome.runtime.openOptionsPage(() => {
-                        const e = chrome.runtime.lastError;
-                        if (e) {
-                            reject(new Error(e.message));
-                        } else {
-                            resolve();
-                        }
-                    });
-                }));
-                break;
-            case 'newTab':
-                await this._createTab(url);
-                break;
-        }
-    }
-
-    /**
-     * @param {string} url
-     * @returns {Promise<chrome.tabs.Tab>}
-     */
-    _createTab(url) {
-        return new Promise((resolve, reject) => {
-            chrome.tabs.create({url}, (tab) => {
-                const e = chrome.runtime.lastError;
-                if (e) {
-                    reject(new Error(e.message));
-                } else {
-                    resolve(tab);
-                }
-            });
-        });
     }
 
     /**

@@ -46,6 +46,6 @@ export class PopupWindowController {
 
     /** */
     async _testWindowOpen() {
-        await this._api.getOrCreateSearchPopup({focus: true});
+        await this._api.commandExec('openPopupWindow');
     }
 }

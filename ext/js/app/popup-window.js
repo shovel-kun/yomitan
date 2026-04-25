@@ -17,6 +17,13 @@
  */
 
 import {EventDispatcher} from '../core/event-dispatcher.js';
+import {chrome} from '../chrome-mock.js';
+import {
+    getNativeSearchPageVisible,
+    sendNativeOpenHostPage,
+    sendNativeSearchPopupMessage,
+    sendNativeSetSearchPageMode,
+} from '../ebireader/host-api.js';
 
 /**
  * This class represents a popup that is hosted in a new native window.
@@ -39,8 +46,6 @@ export class PopupWindow extends EventDispatcher {
         this._depth = depth;
         /** @type {number} */
         this._frameId = frameId;
-        /** @type {?number} */
-        this._popupTabId = null;
     }
 
     /**
@@ -141,7 +146,7 @@ export class PopupWindow extends EventDispatcher {
      * @returns {Promise<boolean>} `true` if the popup is visible, `false` otherwise.
      */
     async isVisible() {
-        return (this._popupTabId !== null && await this._application.api.isTabSearchPopup(this._popupTabId));
+        return await getNativeSearchPageVisible(chrome.runtime);
     }
 
     /**
@@ -285,36 +290,16 @@ export class PopupWindow extends EventDispatcher {
         }
 
         const message = /** @type {import('display').DirectApiMessageAny} */ ({action, params});
-
-        const frameId = 0;
-        if (this._popupTabId !== null) {
-            try {
-                return /** @type {import('display').DirectApiReturn<TName>} */ (await this._application.crossFrame.invokeTab(
-                    this._popupTabId,
-                    frameId,
-                    'displayPopupMessage2',
-                    message,
-                ));
-            } catch (e) {
-                if (this._application.webExtension.unloaded) {
-                    open = false;
-                }
-            }
-            this._popupTabId = null;
-        }
-
-        if (!open) {
+        const visible = await getNativeSearchPageVisible();
+        if (!visible && !open) {
             return void 0;
         }
 
-        const {tabId} = await this._application.api.getOrCreateSearchPopup({focus: 'ifCreated'});
-        this._popupTabId = tabId;
-
-        return /** @type {import('display').DirectApiReturn<TName>} */ (await this._application.crossFrame.invokeTab(
-            this._popupTabId,
-            frameId,
-            'displayPopupMessage2',
-            message,
-        ));
+        if (!visible) {
+            await sendNativeOpenHostPage(chrome.runtime, {page: 'search'});
+        }
+        await sendNativeSetSearchPageMode(chrome.runtime, {mode: 'popup'});
+        await sendNativeSearchPopupMessage(chrome.runtime, {message});
+        return void 0;
     }
 }

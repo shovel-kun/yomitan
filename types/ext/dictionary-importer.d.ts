@@ -18,7 +18,6 @@
 import type * as Ajv from 'ajv';
 import type * as DictionaryData from './dictionary-data';
 import type * as DictionaryDatabase from './dictionary-database';
-import type * as StructuredContent from './structured-content';
 
 export type FileWithUri = {file: File, uri: string};
 
@@ -91,25 +90,6 @@ export type SummaryItemCount = {
 export type SummaryMetaCount = {
     [total: string]: number;
     [key: string]: number;
-};
-
-export type ImportRequirement = (
-    ImageImportRequirement |
-    StructuredContentImageImportRequirement
-);
-
-export type ImageImportRequirement = {
-    type: 'image';
-    target: DictionaryData.TermGlossaryImage;
-    source: DictionaryData.TermGlossaryImage;
-    entry: DictionaryDatabase.DatabaseTermEntry;
-};
-
-export type StructuredContentImageImportRequirement = {
-    type: 'structured-content-image';
-    target: StructuredContent.ImageElement;
-    source: StructuredContent.ImageElement;
-    entry: DictionaryDatabase.DatabaseTermEntry;
 };
 
 export type ImportRequirementContext = {

@@ -15,7 +15,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-export type RuntimeRole = 'background' | 'popup' | 'content' | 'settings';
+export type RuntimeRole = 'background' | 'popup' | 'content' | 'settings' | 'search';
 
 export type KmpJsBridge = {
     callNative(methodName: 'postMessage', payload: string, callback: ((result: string) => void) | null): void;
@@ -61,6 +61,39 @@ export type ChromeMockApi = {
     tabs: {
         create(createProperties: {url?: string}, callback?: (tab: chrome.tabs.Tab) => void): Promise<chrome.tabs.Tab> | void;
         connect(tabId: number, connectInfo?: {frameId?: number, name?: string}): ChromeMockPort;
+        query(
+            queryInfo: chrome.tabs.QueryInfo,
+            callback?: (tabs: chrome.tabs.Tab[]) => void,
+        ): Promise<chrome.tabs.Tab[]> | void;
+        sendMessage(
+            tabId: number,
+            message: unknown,
+            options?: chrome.tabs.MessageSendOptions | ((response?: unknown) => void),
+            callback?: (response?: unknown) => void,
+        ): void;
+        get(tabId: number, callback?: (tab: chrome.tabs.Tab) => void): Promise<chrome.tabs.Tab> | void;
+        update(
+            tabId: number,
+            updateProperties: chrome.tabs.UpdateProperties,
+            callback?: (tab: chrome.tabs.Tab) => void,
+        ): Promise<chrome.tabs.Tab> | void;
+        getZoom(tabId: number, callback?: (zoomFactor: number) => void): Promise<number> | void;
+    };
+    windows: {
+        create(
+            createData: chrome.windows.CreateData,
+            callback?: (window: chrome.windows.Window) => void,
+        ): Promise<chrome.windows.Window> | void;
+        get(
+            windowId: number,
+            getInfo?: {[key: string]: unknown} | ((window: chrome.windows.Window) => void),
+            callback?: (window: chrome.windows.Window) => void,
+        ): Promise<chrome.windows.Window> | void;
+        update(
+            windowId: number,
+            updateInfo: chrome.windows.UpdateInfo,
+            callback?: (window: chrome.windows.Window) => void,
+        ): Promise<chrome.windows.Window> | void;
     };
     declarativeNetRequest: {
         getSessionRules(callback?: (rules: chrome.declarativeNetRequest.Rule[]) => void): Promise<chrome.declarativeNetRequest.Rule[]> | void;
@@ -79,7 +112,6 @@ export type ChromeMockApi = {
         onMessage: ChromeMockEvent<(message: unknown, sender: RuntimeMessageSender, sendResponse: (response?: unknown) => void) => void>;
         sendMessage(message: unknown, callback?: (response?: unknown) => void): void;
         sendMessageWithSender(message: unknown, senderId: number, callback?: (response?: unknown) => void): void;
-        openOptionsPage(callback?: () => void): Promise<void> | void;
         onInstalled: ChromeMockEvent<(details: unknown) => void>;
         onConnect: ChromeMockEvent<(port: ChromeMockPort) => void>;
         connect(name?: string): ChromeMockPort;
@@ -119,6 +151,7 @@ export type EmbeddedGlobals = {
     senderContext?: number;
     runtimeBaseUrl?: string;
     tabId?: number;
+    windowId?: number;
     frameId?: number;
     top?: Window | null;
     window?: Window;

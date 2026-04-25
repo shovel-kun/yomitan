@@ -75,18 +75,17 @@ export class FrameEndpoint {
             return;
         }
 
-        const {action} = /** @type {import('core').SerializableObject} */ (data);
+        const dataObject = /** @type {import('core').SerializableObject} */ (data);
+        const {action} = dataObject;
         if (action !== 'frameEndpointConnect') {
-            // FIXME: actions 'response' and 'ready' keeps being picked up by code
-            // Explicitly ignore for now
-            if (action === 'response' || action === 'ready') {
+            if (FrameEndpoint.isTemplateRendererFrameMessage(dataObject)) {
                 return;
             }
             log.error(`Invalid action: ${action}`);
             return;
         }
 
-        const {params} = /** @type {import('core').SerializableObject} */ (data);
+        const {params} = dataObject;
         if (typeof params !== 'object' || params === null) {
             log.error('Invalid data');
             return;
@@ -110,5 +109,15 @@ export class FrameEndpoint {
         /** @type {import('frame-client').FrameEndpointConnectedDetails} */
         const details = {secret, token};
         void this._api.sendMessageToFrame(hostFrameId, {action: 'frameEndpointConnected', params: details});
+    }
+
+    /**
+     * @param {import('core').SerializableObject} message
+     * @returns {boolean}
+     */
+    static isTemplateRendererFrameMessage(message) {
+        const {action} = message;
+        if (action !== 'ready' && action !== 'response') { return false; }
+        return Object.prototype.hasOwnProperty.call(message, 'id');
     }
 }

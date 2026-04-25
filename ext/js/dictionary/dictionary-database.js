@@ -16,12 +16,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// TODO: Update for WASM svg stuff
-// import {initWasm, Resvg} from '../../lib/resvg-wasm.js';
-// import {createApiMap, invokeApiMapHandler} from '../core/api-map.js';
-// import {ExtensionError} from '../core/extension-error.js';
 import {log} from '../core/log.js';
-// import {safePerformance} from '../core/safe-performance.js';
 import {stringReverse} from '../core/utilities.js';
 import {base64ToArrayBuffer} from '../data/array-buffer-util.js';
 import {Database} from '../data/database.js';
@@ -66,16 +61,6 @@ export class DictionaryDatabase {
          * @type {Worker?}
          */
         this._worker = null;
-
-        /**
-         * @type {Uint8Array?}
-         */
-        this._resvgFontBuffer = null;
-
-        // /** @type {import('dictionary-database').ApiMap} */
-        // this._apiMap = createApiMap([
-        //     ['drawMedia', this._onDrawMedia.bind(this)],
-        // ]);
     }
 
     /** */
@@ -102,9 +87,7 @@ export class DictionaryDatabase {
                             indices: ['dictionary'],
                         },
                         dictionaries: {
-                            // TODO: Figure out why we added keyPath
                             primaryKey: {keyPath: 'id', autoIncrement: true},
-                            // primaryKey: { autoIncrement: true },
                             indices: ['title', 'version'],
                         },
                     },
@@ -157,27 +140,8 @@ export class DictionaryDatabase {
         await this._db.open(
             this._dbName,
             60,
-            // isWorker ? null : upgrade,
             upgrade,
         );
-
-        // when we are not a worker ourselves, create a worker which is basically just a wrapper around this class, which we can use to offload some functions to
-        // if (!isWorker) {
-        //     this._worker = new Worker('/js/dictionary/dictionary-database-worker-main.js', {type: 'module'});
-        //     this._worker.addEventListener('error', (event) => {
-        //         log.log('Worker terminated with error:', event);
-        //     });
-        //     this._worker.addEventListener('unhandledrejection', (event) => {
-        //         log.log('Unhandled promise rejection in worker:', event);
-        //     });
-        // } else {
-        //     // when we are the worker, prepare to need to do some SVG work and load appropriate wasm & fonts
-        //     await initWasm(fetch('/lib/resvg.wasm'));
-        //
-        //     const font = await fetch('/fonts/NotoSansJP-Regular.ttf');
-        //     const fontData = await font.arrayBuffer();
-        //     this._resvgFontBuffer = new Uint8Array(fontData);
-        // }
     }
 
     /** */
@@ -204,10 +168,6 @@ export class DictionaryDatabase {
             // again and throw "Database already open".
             this._db.close();
         }
-        // if (this._worker !== null) {
-        //     this._worker.terminate();
-        //     this._worker = null;
-        // }
         let result = false;
         try {
             await this._db.deleteDatabase(this._dbName);
@@ -405,96 +365,6 @@ export class DictionaryDatabase {
         return this._findMultiBulk('media', ['path'], items, this._createOnlyQuery4, predicate, this._createMediaBind);
     }
 
-    // /**
-    //  * @param {import('dictionary-database').DrawMediaRequest[]} items
-    //  * @param {MessagePort} source
-    //  */
-    // async drawMedia(items, source) {
-    //     if (this._worker !== null) { // if a worker is available, offload the work to it
-    //         this._worker.postMessage({action: 'drawMedia', params: {items}}, [source]);
-    //         return;
-    //     }
-    //     // otherwise, you are the worker, so do the work
-    //     safePerformance.mark('drawMedia:start');
-    //
-    //     // merge items with the same path to reduce the number of database queries. collects the canvases into a single array for each path.
-    //     /** @type {Map<string, import('dictionary-database').DrawMediaGroupedRequest>} */
-    //     const groupedItems = new Map();
-    //     for (const item of items) {
-    //         const {path, dictionary, canvasIndex, canvasWidth, canvasHeight, generation} = item;
-    //         const key = `${path}:::${dictionary}`;
-    //         if (!groupedItems.has(key)) {
-    //             groupedItems.set(key, {path, dictionary, canvasIndexes: [], canvasWidth, canvasHeight, generation});
-    //         }
-    //         groupedItems.get(key)?.canvasIndexes.push(canvasIndex);
-    //     }
-    //     const groupedItemsArray = [...groupedItems.values()];
-    //
-    //     /** @type {import('dictionary-database').FindPredicate<import('dictionary-database').MediaRequest, import('dictionary-database').MediaDataArrayBufferContent>} */
-    //     const predicate = (row, item) => (row.dictionary === item.dictionary);
-    //     const results = await this._findMultiBulk('media', ['path'], groupedItemsArray, this._createOnlyQuery5, predicate, this._createDrawMediaBind);
-    //
-    //     // move all svgs to front to have a hotter loop
-    //     results.sort((a, _b) => (a.mediaType === 'image/svg+xml' ? -1 : 1));
-    //
-    //     safePerformance.mark('drawMedia:draw:start');
-    //     for (const m of results) {
-    //         if (m.mediaType === 'image/svg+xml') {
-    //             safePerformance.mark('drawMedia:draw:svg:start');
-    //             /** @type {import('@resvg/resvg-wasm').ResvgRenderOptions} */
-    //             const opts = {
-    //                 fitTo: {
-    //                     mode: 'width',
-    //                     value: m.canvasWidth,
-    //                 },
-    //                 font: {
-    //                     fontBuffers: this._resvgFontBuffer !== null ? [this._resvgFontBuffer] : [],
-    //                 },
-    //             };
-    //             const resvgJS = new Resvg(new Uint8Array(m.content), opts);
-    //             const render = resvgJS.render();
-    //             source.postMessage({action: 'drawBufferToCanvases', params: {buffer: render.pixels.buffer, width: render.width, height: render.height, canvasIndexes: m.canvasIndexes, generation: m.generation}}, [render.pixels.buffer]);
-    //             safePerformance.mark('drawMedia:draw:svg:end');
-    //             safePerformance.measure('drawMedia:draw:svg', 'drawMedia:draw:svg:start', 'drawMedia:draw:svg:end');
-    //         } else {
-    //             safePerformance.mark('drawMedia:draw:raster:start');
-    //
-    //             // ImageDecoder is slightly faster than Blob/createImageBitmap, but
-    //             // 1) it is not available in Firefox <133
-    //             // 2) it is available in Firefox >=133, but it's not possible to transfer VideoFrames cross-process
-    //             //
-    //             // So the second branch is a fallback for all versions of Firefox and doesn't use ImageDecoder at all
-    //             // The second branch can eventually be changed to use ImageDecoder when we are okay with dropping support for Firefox <133
-    //             // The branches can be unified entirely when Firefox implements support for transferring VideoFrames cross-process in postMessage
-    //             if ('serviceWorker' in navigator) { // this is just a check for chrome, we don't actually use service worker functionality here
-    //                 const imageDecoder = new ImageDecoder({type: m.mediaType, data: m.content});
-    //                 await imageDecoder.decode().then((decodedImageResult) => {
-    //                     source.postMessage({action: 'drawDecodedImageToCanvases', params: {decodedImage: decodedImageResult.image, canvasIndexes: m.canvasIndexes, generation: m.generation}}, [decodedImageResult.image]);
-    //                 });
-    //             } else {
-    //                 const image = new Blob([m.content], {type: m.mediaType});
-    //                 await createImageBitmap(image, {resizeWidth: m.canvasWidth, resizeHeight: m.canvasHeight, resizeQuality: 'high'}).then((decodedImage) => {
-    //                     // we need to do a dumb hack where we convert this ImageBitmap to an ImageData by drawing it to a temporary canvas, because Firefox doesn't support transferring ImageBitmaps cross-process
-    //                     const canvas = new OffscreenCanvas(decodedImage.width, decodedImage.height);
-    //                     const ctx = canvas.getContext('2d');
-    //                     if (ctx !== null) {
-    //                         ctx.drawImage(decodedImage, 0, 0);
-    //                         const imageData = ctx.getImageData(0, 0, decodedImage.width, decodedImage.height);
-    //                         source.postMessage({action: 'drawBufferToCanvases', params: {buffer: imageData.data.buffer, width: decodedImage.width, height: decodedImage.height, canvasIndexes: m.canvasIndexes, generation: m.generation}}, [imageData.data.buffer]);
-    //                     }
-    //                 });
-    //             }
-    //             safePerformance.mark('drawMedia:draw:raster:end');
-    //             safePerformance.measure('drawMedia:draw:raster', 'drawMedia:draw:raster:start', 'drawMedia:draw:raster:end');
-    //         }
-    //     }
-    //     safePerformance.mark('drawMedia:draw:end');
-    //     safePerformance.measure('drawMedia:draw', 'drawMedia:draw:start', 'drawMedia:draw:end');
-    //
-    //     safePerformance.mark('drawMedia:end');
-    //     safePerformance.measure('drawMedia', 'drawMedia:start', 'drawMedia:end');
-    // }
-
     /**
      * @returns {Promise<import('dictionary-importer').Summary[]>}
      */
@@ -581,9 +451,7 @@ export class DictionaryDatabase {
      * @returns {Promise<boolean>}
      */
     async dictionaryExists(title) {
-        // TODO: Verify implementation follows Yomitan source
         const query = title;
-        // console.log(`Query: ${query}`);
         const result = await this._db.find(
             'dictionaries',
             'title',
@@ -592,9 +460,6 @@ export class DictionaryDatabase {
             null,
             void 0,
         );
-        // console.log(`Result of dictionaryExists: ${result}`);
-        // console.log(typeof result !== 'undefined');
-        // TODO: What gets returned is null, and not undefined. I need to idetnify what happens in Yomitan original codebase.
         return typeof result !== 'undefined';
     }
 

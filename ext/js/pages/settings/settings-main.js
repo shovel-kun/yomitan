@@ -65,6 +65,15 @@ async function setupGenericSettingController(genericSettingController) {
     await genericSettingController.refresh();
 }
 
+/** */
+async function checkNeedsCustomTemplatesWarning() {
+    const key = 'needsCustomTemplatesWarning';
+    const result = await chrome.storage.session.get({[key]: false});
+    if (!result[key]) { return; }
+    document.documentElement.dataset.warnCustomTemplates = 'true';
+    await chrome.storage.session.remove([key]);
+}
+
 await Application.main(true, async (application) => {
     const documentFocusController = new DocumentFocusController();
     documentFocusController.prepare();
@@ -101,6 +110,7 @@ await Application.main(true, async (application) => {
     await settingsDisplayController.prepare();
 
     document.body.hidden = false;
+    void checkNeedsCustomTemplatesWarning();
 
     const popupPreviewController = new PopupPreviewController(settingsController);
     popupPreviewController.prepare();

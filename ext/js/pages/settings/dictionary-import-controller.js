@@ -45,8 +45,6 @@ export class DictionaryImportController {
         /** @type {HTMLButtonElement} */
         this._purgeConfirmButton = querySelectorNotNull(document, '#dictionary-confirm-delete-all-button');
         /** @type {HTMLButtonElement} */
-        this._importFileInput = querySelectorNotNull(document, '#dictionary-import-file-input');
-        /** @type {HTMLButtonElement} */
         this._importFileDrop = querySelectorNotNull(document, '#dictionary-drop-file-zone');
         /** @type {number} */
         this._importFileDropItemCount = 0;
@@ -86,7 +84,6 @@ export class DictionaryImportController {
         this._purgeConfirmButton.addEventListener('click', this._onPurgeConfirmButtonClick.bind(this), false);
         this._importButton.addEventListener('click', this._onImportButtonClick.bind(this), false);
         this._importURLButton.addEventListener('click', this._onImportFromURL.bind(this), false);
-        this._importFileInput.addEventListener('change', this._onImportFileChange.bind(this), false);
 
         this._importFileDrop.addEventListener('click', this._onImportFileButtonClick.bind(this), false);
         this._importFileDrop.addEventListener('dragenter', this._onFileDropEnter.bind(this), false);
@@ -920,19 +917,6 @@ export class DictionaryImportController {
         const errorContainer = /** @type {HTMLElement} */ (this._errorContainer);
         errorContainer.textContent = '';
         errorContainer.hidden = true;
-    }
-
-    /**
-     * @param {File} file
-     * @returns {Promise<ArrayBuffer>}
-     */
-    _readFile(file) {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(/** @type {ArrayBuffer} */ (reader.result));
-            reader.onerror = () => reject(reader.error);
-            reader.readAsArrayBuffer(file);
-        });
     }
 
     /**

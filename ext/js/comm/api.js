@@ -316,22 +316,6 @@ export class API {
     }
 
     /**
-     * @param {import('api').ApiParams<'getOrCreateSearchPopup'>} details
-     * @returns {Promise<import('api').ApiReturn<'getOrCreateSearchPopup'>>}
-     */
-    getOrCreateSearchPopup(details) {
-        return this._invoke('getOrCreateSearchPopup', details);
-    }
-
-    /**
-     * @param {import('api').ApiParam<'isTabSearchPopup', 'tabId'>} tabId
-     * @returns {Promise<import('api').ApiReturn<'isTabSearchPopup'>>}
-     */
-    isTabSearchPopup(tabId) {
-        return this._invoke('isTabSearchPopup', {tabId});
-    }
-
-    /**
      * @param {import('api').ApiParam<'triggerDatabaseUpdated', 'type'>} type
      * @param {import('api').ApiParam<'triggerDatabaseUpdated', 'cause'>} cause
      * @returns {Promise<import('api').ApiReturn<'triggerDatabaseUpdated'>>}

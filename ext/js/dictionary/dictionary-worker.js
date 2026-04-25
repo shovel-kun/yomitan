@@ -17,14 +17,8 @@
  */
 
 import {ExtensionError} from '../core/extension-error.js';
-import {DictionaryImporterMediaLoader} from './dictionary-importer-media-loader.js';
 
 export class DictionaryWorker {
-    constructor() {
-        /** @type {DictionaryImporterMediaLoader} */
-        this._dictionaryImporterMediaLoader = new DictionaryImporterMediaLoader();
-    }
-
     /**
      * @param {ArrayBuffer|string} archiveContent
      * @param {import('dictionary-importer').ImportDetails} details
@@ -148,13 +142,6 @@ export class DictionaryWorker {
             case 'progress':
                 this._onMessageProgress(params);
                 break;
-            case 'getImageDetails':
-                {
-                    const {worker} = details;
-                    if (worker === null) { return; }
-                    void this._onMessageGetImageDetails(params, worker);
-                }
-                break;
         }
     }
 
@@ -203,24 +190,6 @@ export class DictionaryWorker {
             return;
         }
         void chrome.runtime.sendMessage({action: 'progress', params: args});
-    }
-
-    /**
-     * @param {import('dictionary-worker').MessageGetImageDetailsParams} params
-     * @param {import('dictionary-worker').DictionaryWorkerLike} worker
-     */
-    async _onMessageGetImageDetails(params, worker) {
-        const {id, content, mediaType} = params;
-        /** @type {Transferable[]} */
-        const transfer = [];
-        let response;
-        try {
-            const result = await this._dictionaryImporterMediaLoader.getImageDetails(content, mediaType, transfer);
-            response = {id, result};
-        } catch (e) {
-            response = {id, error: ExtensionError.serialize(e)};
-        }
-        worker.postMessage({action: 'getImageDetails.response', params: response}, transfer);
     }
 
     /**

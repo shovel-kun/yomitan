@@ -335,22 +335,6 @@ type ApiSurface = {
         };
         return: void;
     };
-    getOrCreateSearchPopup: {
-        params: {
-            focus?: boolean | 'ifCreated';
-            text?: string;
-        };
-        return: {
-            tabId: number | null;
-            windowId: number;
-        };
-    };
-    isTabSearchPopup: {
-        params: {
-            tabId: number;
-        };
-        return: boolean;
-    };
     triggerDatabaseUpdated: {
         params: {
             type: Backend.DatabaseUpdateType;

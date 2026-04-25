@@ -851,10 +851,6 @@ export class TextScanner extends EventDispatcher {
             // Double tap detected! Clear the timer and do nothing.
             clearTimeout(this._singleTapTimer);
             this._singleTapTimer = null;
-            void chrome.runtime.sendMessage({
-                action: 'ebireaderDoubleTap',
-                params: {x, y, inputInfo},
-            });
             return;
         }
 
@@ -862,10 +858,6 @@ export class TextScanner extends EventDispatcher {
         this._singleTapTimer = setTimeout(() => {
             void this._searchAtFromTouchEnd(x, y, inputInfo);
             this._singleTapTimer = null;
-            void chrome.runtime.sendMessage({
-                action: 'ebireaderSingleTap',
-                params: {x, y, inputInfo},
-            });
         }, this._singleTapDelay);
     }
 

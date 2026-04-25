@@ -16,7 +16,6 @@
  */
 
 import type * as DictionaryImporter from './dictionary-importer';
-import type * as DictionaryWorkerMediaLoader from './dictionary-worker-media-loader';
 
 export type OnProgressCallback = (...args: unknown[]) => void;
 
@@ -29,10 +28,8 @@ export type Message = (
     ImportDictionaryMessage |
     DeleteDictionaryMessage |
     GetDictionaryCountsMessage |
-    GetImageDetailsResponseMessage |
     import('./dictionary-worker').MessageProgressData |
-    import('./dictionary-worker').MessageCompleteData |
-    import('./dictionary-worker').MessageGetImageDetailsData
+    import('./dictionary-worker').MessageCompleteData
 );
 
 export type EventListener = (event: MessageEventLike<Message>) => void;
@@ -64,9 +61,4 @@ export type GetDictionaryCountsMessage = {
 export type GetDictionaryCountsMessageParams = {
     dictionaryNames: string[];
     getTotal: boolean;
-};
-
-export type GetImageDetailsResponseMessage = {
-    action: 'getImageDetails.response';
-    params: DictionaryWorkerMediaLoader.HandleMessageParams;
 };

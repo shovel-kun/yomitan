@@ -19,8 +19,6 @@
 import {ExtensionError} from '../core/extension-error.js';
 import {parseJson} from '../core/json.js';
 import {DictionaryDatabase} from './dictionary-database.js';
-import {DictionaryImporter} from './dictionary-importer.js';
-import {DictionaryWorkerMediaLoader} from './dictionary-worker-media-loader.js';
 
 const NATIVE_DICTIONARY_IMPORT_ERROR_PREFIX = '__NATIVE_DICTIONARY_IMPORT_ERROR__:';
 /** @type {typeof globalThis & import('ebireader-runtime').EmbeddedGlobals} */
@@ -28,8 +26,6 @@ const globals = /** @type {typeof globalThis & import('ebireader-runtime').Embed
 
 export class DictionaryWorkerHandler {
     constructor() {
-        /** @type {DictionaryWorkerMediaLoader} */
-        this._mediaLoader = new DictionaryWorkerMediaLoader();
         /** @type {Map<string, Set<import('dictionary-worker-handler').EventListener>>} */
         this._listeners = new Map();
         /** @type {import('dictionary-worker-handler').EventListener} */
@@ -115,9 +111,6 @@ export class DictionaryWorkerHandler {
                 case 'getDictionaryCounts':
                     void this._onMessageWithProgress(params, this._getDictionaryCounts.bind(this));
                     break;
-                case 'getImageDetails.response':
-                    this._mediaLoader.handleMessage(params);
-                    break;
             }
         }
     }
@@ -146,42 +139,30 @@ export class DictionaryWorkerHandler {
 
     /**
      * @param {import('dictionary-worker-handler').ImportDictionaryMessageParams} details
-     * @param {import('dictionary-worker-handler').OnProgressCallback} onProgress
+     * @param {import('dictionary-worker-handler').OnProgressCallback} _onProgress
      * @returns {Promise<import('dictionary-worker').MessageCompleteResultSerialized>}
      */
-    async _importDictionary({details, archiveContent}, onProgress) {
-        // Prefer native Kotlin importer when running in the embedded QuickJS backend.
+    async _importDictionary({details, archiveContent}, _onProgress) {
         // eslint-disable-next-line no-underscore-dangle
         const nativeDictionaryImport = globals._nativeDictionaryImport;
-        if (typeof nativeDictionaryImport === 'function') {
-            const archiveText = typeof archiveContent === 'string' ? archiveContent : '';
-            const text = nativeDictionaryImport(archiveText, JSON.stringify(details));
-            if (typeof text === 'string' && text.startsWith(NATIVE_DICTIONARY_IMPORT_ERROR_PREFIX)) {
-                throw new Error(text.slice(NATIVE_DICTIONARY_IMPORT_ERROR_PREFIX.length).trim());
-            }
-            const payload = /** @type {{errors?: unknown[], result?: import('dictionary-importer').Summary | null} | null} */ (
-                typeof text === 'string' && text.length > 0 ? parseJson(text) : null
-            );
-            const errors = Array.isArray(payload?.errors) ? payload.errors : [];
-            const result = payload?.result ?? null;
-            return {
-                result,
-                errors: errors.map((message) => ExtensionError.serialize(new Error(String(message)))),
-            };
+        if (typeof nativeDictionaryImport !== 'function') {
+            throw new Error('Native dictionary importer not available');
         }
 
-        const dictionaryDatabase = await this._getPreparedDictionaryDatabase();
-        try {
-            const dictionaryImporter = new DictionaryImporter(this._mediaLoader, onProgress);
-            const archiveUri = typeof archiveContent === 'string' ? archiveContent : '';
-            const {result, errors} = await dictionaryImporter.importDictionary(dictionaryDatabase, archiveUri, details);
-            return {
-                result,
-                errors: errors.map((error) => ExtensionError.serialize(error)),
-            };
-        } finally {
-            void dictionaryDatabase.close();
+        const archiveText = typeof archiveContent === 'string' ? archiveContent : '';
+        const text = nativeDictionaryImport(archiveText, JSON.stringify(details));
+        if (typeof text === 'string' && text.startsWith(NATIVE_DICTIONARY_IMPORT_ERROR_PREFIX)) {
+            throw new Error(text.slice(NATIVE_DICTIONARY_IMPORT_ERROR_PREFIX.length).trim());
         }
+        const payload = /** @type {{errors?: unknown[], result?: import('dictionary-importer').Summary | null} | null} */ (
+            typeof text === 'string' && text.length > 0 ? parseJson(text) : null
+        );
+        const errors = Array.isArray(payload?.errors) ? payload.errors : [];
+        const result = payload?.result ?? null;
+        return {
+            result,
+            errors: errors.map((message) => ExtensionError.serialize(new Error(String(message)))),
+        };
     }
 
     /**

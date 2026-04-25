@@ -594,7 +594,6 @@ export class Database {
             }
 
             await this._executeRaw(`DELETE FROM ${tableName} WHERE id IN (${filteredKeys.join(',')})`);
-            await this._executeRaw('VACUUM');
 
             if (onProgress) { onProgress(filteredKeys.length, totalCount); }
             return;

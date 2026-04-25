@@ -16,14 +16,24 @@
  */
 
 import {deferPromise} from '../core/utilities.js';
+import {parseJson} from '../core/json.js';
 
 /**
  * @param {typeof chrome.runtime} runtime
- * @param {string} action
- * @param {unknown} params
+ * @param {(response: unknown) => void} callback
+ * @param {unknown} payload
+ * @returns {void}
+ */
+function sendRuntimeMessage(runtime, callback, payload) {
+    runtime.sendMessage(payload, callback);
+}
+
+/**
+ * @param {typeof chrome.runtime} runtime
+ * @param {unknown} payload
  * @returns {Promise<import('core').Response<unknown>>}
  */
-function sendBackgroundHostMessage(runtime, action, params) {
+function sendRuntimeMessagePromise(runtime, payload) {
     return new Promise((resolve, reject) => {
         /** @param {unknown} response */
         const handleResponse = (response) => {
@@ -35,8 +45,28 @@ function sendBackgroundHostMessage(runtime, action, params) {
             const typedResponse = /** @type {import('core').Response<unknown>} */ (/** @type {unknown} */ (response));
             resolve(typedResponse);
         };
-        runtime.sendMessage({action, params}, handleResponse);
+        sendRuntimeMessage(runtime, handleResponse, payload);
     });
+}
+
+/**
+ * @param {typeof chrome.runtime} runtime
+ * @param {string} action
+ * @param {unknown} params
+ * @returns {Promise<import('core').Response<unknown>>}
+ */
+function sendBackgroundHostMessage(runtime, action, params) {
+    return sendRuntimeMessagePromise(runtime, {action, params});
+}
+
+/**
+ * @param {typeof chrome.runtime} runtime
+ * @param {import('ebireader-host-api').BridgeApiNames} action
+ * @param {unknown} params
+ * @returns {Promise<import('core').Response<unknown>>}
+ */
+function sendBridgeMessage(runtime, action, params) {
+    return sendRuntimeMessagePromise(runtime, typeof params === 'undefined' ? {action} : {action, params});
 }
 
 /**
@@ -63,6 +93,47 @@ export async function waitForPopupReady(runtime = chrome.runtime) {
 }
 
 /**
+ * @param {unknown} message
+ * @returns {message is import('ebireader-host-api').EmbeddedPopupDirectApiMessage}
+ */
+export function isEmbeddedPopupDirectApiMessage(message) {
+    if (typeof message !== 'object' || message === null) { return false; }
+    const data = /** @type {Record<string, unknown>} */ (message);
+    return (
+        typeof data.action === 'string' &&
+        !Object.prototype.hasOwnProperty.call(data, 'token') &&
+        !Object.prototype.hasOwnProperty.call(data, 'secret') &&
+        !Object.prototype.hasOwnProperty.call(data, 'data')
+    );
+}
+
+/**
+ * @param {unknown} response
+ * @returns {?import('ebireader-host-api').NativeAnkiConnectResponse}
+ */
+export function unwrapNativeAnkiConnectResponse(response) {
+    const result = (
+        response !== null &&
+        typeof response === 'object' &&
+        'result' in response
+    ) ?
+        /** @type {{result?: unknown}} */ (response).result :
+        response;
+
+    if (typeof result !== 'string') { return null; }
+
+    const parsed = /** @type {unknown} */ (parseJson(result));
+    if (typeof parsed !== 'object' || parsed === null) { return null; }
+
+    const data = /** @type {Record<string, unknown>} */ (parsed);
+    if (typeof data.ok !== 'boolean' || typeof data.status !== 'number' || !Object.prototype.hasOwnProperty.call(data, 'data')) {
+        return null;
+    }
+
+    return /** @type {import('ebireader-host-api').NativeAnkiConnectResponse} */ (parsed);
+}
+
+/**
  * @param {typeof chrome.runtime} runtime
  * @param {import('ebireader-host-api').DisplayPopupPositionParams} params
  * @returns {void}
@@ -78,6 +149,52 @@ export function sendDisplayPopupPosition(runtime = chrome.runtime, params) {
  */
 export function sendNativeResolvedLookup(runtime = chrome.runtime, params) {
     void runtime.sendMessage({action: 'nativeResolvedLookup', params});
+}
+
+/**
+ * @param {typeof chrome.runtime} runtime
+ * @param {import('ebireader-host-api').BridgeApiParams<'nativeOpenHostPage'>} params
+ * @returns {Promise<boolean>}
+ */
+export async function sendNativeOpenHostPage(runtime = chrome.runtime, params) {
+    const response = await sendBridgeMessage(runtime, 'nativeOpenHostPage', params);
+    return Boolean(response && typeof response === 'object' && 'result' in response ? response.result : false);
+}
+
+/**
+ * @param {typeof chrome.runtime} runtime
+ * @param {import('ebireader-host-api').BridgeApiParams<'nativeSetSearchPageMode'>} params
+ * @returns {Promise<void>}
+ */
+export async function sendNativeSetSearchPageMode(runtime = chrome.runtime, params) {
+    await sendBridgeMessage(runtime, 'nativeSetSearchPageMode', params);
+}
+
+/**
+ * @param {typeof chrome.runtime} runtime
+ * @param {import('ebireader-host-api').BridgeApiParams<'nativeUpdateSearchPageQuery'>} params
+ * @returns {Promise<void>}
+ */
+export async function sendNativeUpdateSearchPageQuery(runtime = chrome.runtime, params) {
+    await sendBridgeMessage(runtime, 'nativeUpdateSearchPageQuery', params);
+}
+
+/**
+ * @param {typeof chrome.runtime} runtime
+ * @returns {Promise<boolean>}
+ */
+export async function getNativeSearchPageVisible(runtime = chrome.runtime) {
+    const response = await sendBridgeMessage(runtime, 'nativeSearchPageVisible', void 0);
+    return Boolean(response && typeof response === 'object' && 'result' in response ? response.result : false);
+}
+
+/**
+ * @param {typeof chrome.runtime} runtime
+ * @param {import('ebireader-host-api').BridgeApiParams<'nativeSearchPopupMessage'>} params
+ * @returns {Promise<void>}
+ */
+export async function sendNativeSearchPopupMessage(runtime = chrome.runtime, params) {
+    await sendBridgeMessage(runtime, 'nativeSearchPopupMessage', params);
 }
 
 /**

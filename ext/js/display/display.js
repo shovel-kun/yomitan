@@ -34,6 +34,7 @@ import {ScrollElement} from '../dom/scroll-element.js';
 import {TextSourceGenerator} from '../dom/text-source-generator.js';
 import {HotkeyHelpController} from '../input/hotkey-help-controller.js';
 import {TextScanner} from '../language/text-scanner.js';
+import {isEmbeddedPopupDirectApiMessage} from '../ebireader/host-api.js';
 import {checkPopupPreviewURL} from '../pages/settings/popup-preview-controller.js';
 import {DisplayContentManager} from './display-content-manager.js';
 import {DisplayGenerator} from './display-generator.js';
@@ -805,15 +806,8 @@ export class Display extends EventDispatcher {
 
     /** @type {import('cross-frame-api').ApiHandler<'displayPopupMessage1'>} */
     async _onDisplayPopupMessage1(message) {
-        // In WebView-native mode, the content script can send an already-unwrapped direct API message
-        // ({action, params}) via chrome.runtime.sendMessage({action:'displayPopupMessage1', params: ...}).
-        // Preserve the upstream authenticated path as a fallback.
-        if (
-            typeof message === 'object' &&
-            message !== null &&
-            typeof /** @type {any} */ (message).action === 'string'
-        ) {
-            return this._onDisplayPopupMessage2(/** @type {import('display').DirectApiMessageAny} */ (/** @type {unknown} */ (message)));
+        if (isEmbeddedPopupDirectApiMessage(message) && this._directApiMap.has(message.action)) {
+            return this._onDisplayPopupMessage2(message);
         }
 
         /** @type {import('display').DirectApiMessageAny} */
@@ -917,14 +911,13 @@ export class Display extends EventDispatcher {
      * @throws {Error}
      */
     _authenticateMessageData(message) {
-        // NOTE: Skipping authentication for now
-        // I don't think we need it anyways
-        // if (this._frameEndpoint !== null && !this._frameEndpoint.authenticate(message)) {
-        //     throw new Error('Invalid authentication');
-        // }
-        // return /** @type {import('frame-client').Message<T>} */ (message).data;
+        if (this._frameEndpoint !== null) {
+            if (!this._frameEndpoint.authenticate(message)) {
+                throw new Error('Invalid authentication');
+            }
+            return /** @type {import('frame-client').Message<unknown>} */ (message).data;
+        }
 
-        // NOTE: We don't have data property in custom message
         return /** @type {unknown} */ (message);
     }
 

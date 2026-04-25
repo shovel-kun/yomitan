@@ -20,6 +20,7 @@ import {ExtensionError} from '../core/extension-error.js';
 import {parseJson} from '../core/json.js';
 import {isObjectNotArray} from '../core/object-utilities.js';
 import {getRootDeckName} from '../data/anki-util.js';
+import {unwrapNativeAnkiConnectResponse} from '../ebireader/host-api.js';
 
 /**
  * This class controls communication with Anki via the AnkiConnect plugin.
@@ -459,31 +460,27 @@ export class AnkiConnect {
         /** @type {import('anki').MessageBody} */
         const body = {action, params, version: this._localVersion};
         if (this._apiKey !== null) { body.key = this._apiKey; }
-        let response;
+        /** @type {?Response} */
+        let response = null;
+        /** @type {?import('ebireader-host-api').NativeAnkiConnectResponse} */
+        let nativeResponse = null;
 
         const server = this._server;
 
-        /** @returns {Promise<Response>} */
+        /** @returns {Promise<import('ebireader-host-api').NativeAnkiConnectResponse>} */
         async function nativeFetch() {
             const nativeParams = {body, server};
             /** @type {unknown} */
             const awaitedPromise = await new Promise((resolve, _reject) => {
-                chrome.runtime.sendMessage({action: 'nativeAnkiConnect', params: nativeParams}, (nativeResponse) => {
-                    resolve(nativeResponse);
+                chrome.runtime.sendMessage({action: 'nativeAnkiConnect', params: nativeParams}, (bridgeResponse) => {
+                    resolve(bridgeResponse);
                 });
             });
-            const result = (
-                awaitedPromise !== null &&
-                typeof awaitedPromise === 'object' &&
-                'result' in awaitedPromise
-            ) ?
-                awaitedPromise.result :
-                awaitedPromise;
-            return /** @type {Response & {data?: unknown}} */ (
-                typeof result === 'string' ?
-                    parseJson(result) :
-                    result
-            );
+            const normalizedResponse = unwrapNativeAnkiConnectResponse(awaitedPromise);
+            if (normalizedResponse === null) {
+                throw new Error('Invalid native Anki response');
+            }
+            return normalizedResponse;
         }
 
         try {
@@ -503,13 +500,13 @@ export class AnkiConnect {
         } catch (e) {
             const error = new ExtensionError('Anki connection failure');
             error.data = {action, params, originalError: e};
-            response = await nativeFetch();
-            if (!response.ok) {
+            nativeResponse = await nativeFetch();
+            if (!nativeResponse.ok) {
                 throw error;
             }
         }
 
-        if (!response.ok) {
+        if (nativeResponse === null && response !== null && !response.ok) {
             const error = new ExtensionError(`Anki connection error: ${response.status}`);
             error.data = {action, params, status: response.status};
             throw error;
@@ -519,17 +516,19 @@ export class AnkiConnect {
         /** @type {unknown} */
         let result;
         try {
-            // Handle fake fetch response differently
-            if (typeof response === 'object' && response !== null && Object.prototype.hasOwnProperty.call(response, 'data')) {
-                responseText = /** @type {{data?: unknown}} */ (response).data ?? null;
-                result = responseText;
+            if (nativeResponse !== null) {
+                result = nativeResponse.data;
+                responseText = typeof result === 'string' ? result : JSON.stringify(result);
             } else {
+                if (response === null) {
+                    throw new Error('Anki request did not return a response');
+                }
                 responseText = await response.text();
                 result = parseJson(responseText);
             }
         } catch (e) {
             const error = new ExtensionError('Invalid Anki response');
-            error.data = {action, params, status: response.status, responseText, originalError: e};
+            error.data = {action, params, status: nativeResponse?.status ?? response?.status ?? 0, responseText, originalError: e};
             throw error;
         }
 
@@ -539,7 +538,7 @@ export class AnkiConnect {
                 // eslint-disable-next-line @typescript-eslint/no-base-to-string
                 const error = new ExtensionError(`Anki error: ${apiError}`);
                 // eslint-disable-next-line @typescript-eslint/no-base-to-string
-                error.data = {action, params, status: response.status, apiError: typeof apiError === 'string' ? apiError : `${apiError}`};
+                error.data = {action, params, status: nativeResponse?.status ?? response?.status ?? 0, apiError: typeof apiError === 'string' ? apiError : `${apiError}`};
                 throw error;
             }
         }

@@ -48,8 +48,7 @@ class DisplayController {
 
         this._showExtensionInfo(manifest);
         void this._setupEnvironment();
-        this._setupButtonEvents('.action-open-search', 'openSearchPage', chrome.runtime.getURL('/search.html'), this._onSearchClick.bind(this));
-        this._setupButtonEvents('.action-open-info', 'openInfoPage', chrome.runtime.getURL('/info.html'));
+        this._setupButtonEvents('.action-open-search', 'openSearchPage', chrome.runtime.getURL('/search.html'));
 
         const optionsFull = await this._api.optionsGetFull();
         this._optionsFull = optionsFull;
@@ -110,15 +109,6 @@ class DisplayController {
                 modifierKeyHint[i].appendChild(document.createTextNode(' to scan'));
             }
         }
-    }
-
-    /**
-     * @param {MouseEvent} e
-     */
-    _onSearchClick(e) {
-        if (!e.shiftKey) { return; }
-        e.preventDefault();
-        location.href = '/search.html?action-popup=true';
     }
 
     /**

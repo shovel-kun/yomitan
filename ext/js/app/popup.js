@@ -16,19 +16,15 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import {FrameClient} from '../comm/frame-client.js';
 import {DynamicProperty} from '../core/dynamic-property.js';
 import {EventDispatcher} from '../core/event-dispatcher.js';
-import {EventListenerCollection} from '../core/event-listener-collection.js';
-import {ExtensionError} from '../core/extension-error.js';
 import {safePerformance} from '../core/safe-performance.js';
 import {deepEqual} from '../core/utilities.js';
-import {addFullscreenChangeEventListener, computeZoomScale, convertRectZoomCoordinates, getFullscreenElement} from '../dom/document-util.js';
+import {computeZoomScale, convertRectZoomCoordinates, getFullscreenElement} from '../dom/document-util.js';
 import {loadStyle} from '../dom/style-util.js';
-import {sendDisplayPopupPosition, waitForPopupReady} from '../ebireader/host-api.js';
+import {connectEmbeddedPopup, invokeEmbeddedPopupDirectApi, updateEmbeddedPopupPosition} from '../ebireader/popup-runtime.js';
 import {checkPopupPreviewURL} from '../pages/settings/popup-preview-controller.js';
 import {ThemeController} from './theme-controller.js';
-import {chrome} from '../chrome-mock.js';
 
 /**
  * This class is the container which hosts the display of search results.
@@ -70,8 +66,6 @@ export class Popup extends EventDispatcher {
         this._optionsContext = null;
         /** @type {number} */
         this._contentScale = 1;
-        /** @type {string} */
-        this._targetOrigin = chrome.runtime.getURL('/').replace(/\/$/, '');
         /** @type {?import('core').Timeout} */
         this._hidePopupTimer = null;
 
@@ -97,10 +91,6 @@ export class Popup extends EventDispatcher {
         this._displayModeIsFullWidth = false;
         /** @type {boolean} */
         this._scaleRelativeToVisualViewport = true;
-        /** @type {boolean} */
-        this._useSecureFrameUrl = true;
-        /** @type {boolean} */
-        this._useShadowDom = true;
         /** @type {string} */
         this._customOuterCss = '';
         /** @type {boolean} */
@@ -110,8 +100,6 @@ export class Popup extends EventDispatcher {
 
         /** @type {?number} */
         this._frameSizeContentScale = null;
-        /** @type {?FrameClient} */
-        this._frameClient = null;
         /** @type {HTMLIFrameElement} */
         this._frame = document.createElement('iframe');
         this._frame.className = 'yomitan-popup';
@@ -129,9 +117,6 @@ export class Popup extends EventDispatcher {
 
         /** @type {ThemeController} */
         this._themeController = new ThemeController(this._frame);
-
-        /** @type {EventListenerCollection} */
-        this._fullscreenEventListeners = new EventListenerCollection();
     }
 
     /**
@@ -217,7 +202,6 @@ export class Popup extends EventDispatcher {
         this._frame.addEventListener('scroll', (e) => e.stopPropagation());
         this._frame.addEventListener('load', this._onFrameLoad.bind(this));
         this._visible.on('change', this._onVisibleChange.bind(this));
-        this._application.on('extensionUnloaded', this._onExtensionUnloaded.bind(this));
         this._onVisibleChange({value: this.isVisibleSync()});
         this._themeController.prepare();
     }
@@ -375,7 +359,7 @@ export class Popup extends EventDispatcher {
     async setContentScale(scale) {
         this._contentScale = scale;
         this._frame.style.fontSize = `${scale}px`;
-        if (this._frameClient !== null && this._frameClient.isConnected() && this._frame.contentWindow !== null) {
+        if (this._frameConnected) {
             await this._invokeSafe('displaySetContentScale', {scale});
         }
     }
@@ -527,7 +511,6 @@ export class Popup extends EventDispatcher {
             return true;
         } catch (e) {
             this._resetFrame();
-            if (e instanceof PopupError && e.source === this) { return false; } // Passive error
             throw e;
         }
     }
@@ -539,38 +522,7 @@ export class Popup extends EventDispatcher {
         if (this._optionsContext === null) {
             throw new Error('Options not initialized');
         }
-
-        // NOTE: We are using our own popup frame in RN
-
-        // const useSecurePopupFrameUrl = this._useSecureFrameUrl;
-
-        // await this._setUpContainer(this._useShadowDom);
-
-        /** @type {import('frame-client').SetupFrameFunction} */
-        // const setupFrame = (frame) => {
-        //     frame.removeAttribute('src');
-        //     frame.removeAttribute('srcdoc');
-        //     this._observeFullscreen(true);
-        //     this._onFullscreenChanged();
-        //     const {contentDocument} = frame;
-        //     if (contentDocument === null) {
-        //         // This can occur when running inside a sandboxed frame without "allow-same-origin"
-        //         // Custom error is used to detect a passive error which should be ignored
-        //         throw new PopupError('Popup not supported in this context', this);
-        //     }
-        //     const url = chrome.runtime.getURL('/popup.html');
-        //     if (useSecurePopupFrameUrl) {
-        //         contentDocument.location.href = url;
-        //     } else {
-        //         frame.setAttribute('src', url);
-        //     }
-        // };
-
-        // const frameClient = new FrameClient();
-        // this._frameClient = frameClient;
-        // await frameClient.connect(this._frame, this._targetOrigin, this._frameId, setupFrame);
-        // this._frameConnected = true;
-        await waitForPopupReady(chrome.runtime);
+        await connectEmbeddedPopup();
         this._frameConnected = true;
 
         // Reattach mouse event listeners after frame injection
@@ -611,95 +563,9 @@ export class Popup extends EventDispatcher {
         this._frame.removeAttribute('src');
         this._frame.removeAttribute('srcdoc');
 
-        this._frameClient = null;
         this._frameConnected = false;
         this._injectPromise = null;
         this._injectPromiseComplete = false;
-    }
-
-    /**
-     * @param {boolean} usePopupShadowDom
-     */
-    async _setUpContainer(usePopupShadowDom) {
-        if (usePopupShadowDom && typeof this._frame.attachShadow === 'function') {
-            const container = document.createElement('div');
-            container.style.setProperty('all', 'initial', 'important');
-            const shadow = container.attachShadow({mode: 'closed', delegatesFocus: true});
-            shadow.appendChild(this._frame);
-
-            this._container = container;
-            this._shadow = shadow;
-        } else {
-            const frameParentNode = this._frame.parentNode;
-            if (frameParentNode !== null) {
-                frameParentNode.removeChild(this._frame);
-            }
-
-            this._container = this._frame;
-            this._shadow = null;
-        }
-
-        await this._injectStyles();
-    }
-
-    /**
-     * @returns {Promise<void>}
-     */
-    async _injectStyles() {
-        try {
-            await this._injectPopupOuterStylesheet();
-        } catch (e) {
-            // NOP
-        }
-
-        try {
-            await this.setCustomOuterCss(this._customOuterCss, true);
-        } catch (e) {
-            // NOP
-        }
-    }
-
-    /**
-     * @returns {Promise<void>}
-     */
-    async _injectPopupOuterStylesheet() {
-        /** @type {'code'|'file'|'file-content'} */
-        let fileType = 'file';
-        let useWebExtensionApi = true;
-        let parentNode = null;
-        if (this._shadow !== null) {
-            fileType = 'file-content';
-            useWebExtensionApi = false;
-            parentNode = this._shadow;
-        }
-        await loadStyle(this._application, 'yomitan-popup-outer-stylesheet', fileType, '/css/popup-outer.css', useWebExtensionApi, parentNode);
-    }
-
-    /**
-     * @param {boolean} observe
-     */
-    _observeFullscreen(observe) {
-        if (!observe) {
-            this._fullscreenEventListeners.removeAllEventListeners();
-            return;
-        }
-
-        if (this._fullscreenEventListeners.size > 0) {
-            // Already observing
-            return;
-        }
-
-        addFullscreenChangeEventListener(this._onFullscreenChanged.bind(this), this._fullscreenEventListeners);
-    }
-
-    /**
-     * @returns {void}
-     */
-    _onFullscreenChanged() {
-        const parent = this._getFrameParentElement();
-        if (parent !== null && this._container.parentNode !== parent) {
-            parent.appendChild(this._container);
-        }
     }
 
     /**
@@ -713,7 +579,7 @@ export class Popup extends EventDispatcher {
         const viewport = this._getViewport(this._scaleRelativeToVisualViewport);
         let {left, top, width, height, after, below} = this._getPosition(sourceRects, writingMode, viewport);
 
-        sendDisplayPopupPosition(chrome.runtime, {
+        updateEmbeddedPopupPosition({
             viewport,
             popupPosition: {
                 left,
@@ -803,26 +669,9 @@ export class Popup extends EventDispatcher {
      * @returns {Promise<import('display').DirectApiReturn<TName>>}
      */
     async _invoke(action, params) {
-        // NOTE: We don't have a frame client in browser, so don't chec
-        // const contentWindow = this._frame.contentWindow;
-        // if (this._frameClient === null || !this._frameClient.isConnected() || contentWindow === null) {
-        //     throw new Error(`Failed to invoke action ${action}: frame state invalid`);
-        // }
-
         /** @type {import('display').DirectApiMessage<TName>} */
         const message = {action, params};
-        // const wrappedMessage = this._frameClient.createMessage(message);
-        // return /** @type {import('display').DirectApiReturn<TName>} */ (await this._application.crossFrame.invoke(
-        //     this._frameClient.frameId,
-        //     'displayPopupMessage1',
-        //     /** @type {import('display').DirectApiFrameClientMessageAny} */ (wrappedMessage),
-        // ));
-
-        // NOTE: Use our chrome mock for handling messages
-        return chrome.runtime.sendMessage({
-            action: 'displayPopupMessage1',
-            params: message,
-        });
+        return invokeEmbeddedPopupDirectApi(message);
     }
 
     /**
@@ -838,55 +687,6 @@ export class Popup extends EventDispatcher {
             if (!this._application.webExtension.unloaded) { throw e; }
             return void 0;
         }
-    }
-
-    /**
-     * @template {import('display').WindowApiNames} TName
-     * @param {TName} action
-     * @param {import('display').WindowApiParams<TName>} params
-     */
-    _invokeWindow(action, params) {
-        const contentWindow = this._frame.contentWindow;
-        if (this._frameClient === null || !this._frameClient.isConnected() || contentWindow === null) { return; }
-
-        /** @type {import('display').WindowApiMessage<TName>} */
-        const message = {action, params};
-        const messageWrapper = this._frameClient.createMessage(message);
-        contentWindow.postMessage(messageWrapper, this._targetOrigin);
-    }
-
-    /**
-     * @returns {void}
-     */
-    _onExtensionUnloaded() {
-        this._invokeWindow('displayExtensionUnloaded', void 0);
-    }
-
-    /**
-     * @returns {Element}
-     */
-    _getFrameParentElement() {
-        let defaultParent = document.body;
-        if (defaultParent !== null && defaultParent.tagName.toLowerCase() === 'frameset') {
-            defaultParent = document.documentElement;
-        }
-        const fullscreenElement = getFullscreenElement();
-        if (
-            fullscreenElement === null ||
-            fullscreenElement.shadowRoot ||
-            // @ts-expect-error - openOrClosedShadowRoot is available to Firefox 63+ for WebExtensions
-            fullscreenElement.openOrClosedShadowRoot
-        ) {
-            return defaultParent;
-        }
-
-        switch (fullscreenElement.nodeName.toUpperCase()) {
-            case 'IFRAME':
-            case 'FRAME':
-                return defaultParent;
-        }
-
-        return fullscreenElement;
     }
 
     /**
@@ -1151,8 +951,6 @@ export class Popup extends EventDispatcher {
         this._displayMode = general.popupDisplayMode;
         this._displayModeIsFullWidth = (this._displayMode === 'full-width');
         this._scaleRelativeToVisualViewport = general.popupScaleRelativeToVisualViewport;
-        this._useSecureFrameUrl = general.useSecurePopupFrameUrl;
-        this._useShadowDom = general.usePopupShadowDom;
         this._customOuterCss = general.customPopupOuterCss;
         this._hidePopupOnCursorExit = scanning.hidePopupOnCursorExit;
         this._hidePopupOnCursorExitDelay = scanning.hidePopupOnCursorExitDelay;
@@ -1252,21 +1050,4 @@ export class Popup extends EventDispatcher {
             bottom: rect.bottom * scale,
         };
     }
-}
-
-class PopupError extends ExtensionError {
-    /**
-     * @param {string} message
-     * @param {Popup} source
-     */
-    constructor(message, source) {
-        super(message);
-        /** @type {string} */
-        this.name = 'PopupError';
-        /** @type {Popup} */
-        this._source = source;
-    }
-
-    /** @type {Popup} */
-    get source() { return this._source; }
 }

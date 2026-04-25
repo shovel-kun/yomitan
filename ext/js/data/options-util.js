@@ -1167,8 +1167,6 @@ export class OptionsUtil {
 
         if (customTemplates && isObjectNotArray(chrome.storage)) {
             void chrome.storage.session.set({needsCustomTemplatesWarning: true});
-            await this._createTab(chrome.runtime.getURL('/welcome.html'));
-            void chrome.storage.session.set({openedWelcomePage: true});
         }
     }
 
@@ -1829,23 +1827,6 @@ export class OptionsUtil {
      */
     async _updateVersion74(options) {
         await this._applyAnkiFieldTemplatesPatch(options, '/data/templates/anki-field-templates-upgrade-v74.handlebars');
-    }
-
-    /**
-     * @param {string} url
-     * @returns {Promise<chrome.tabs.Tab>}
-     */
-    _createTab(url) {
-        return new Promise((resolve, reject) => {
-            chrome.tabs.create({url}, (tab) => {
-                const e = chrome.runtime.lastError;
-                if (e) {
-                    reject(new Error(e.message));
-                } else {
-                    resolve(tab);
-                }
-            });
-        });
     }
 }
 

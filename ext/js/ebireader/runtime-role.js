@@ -20,6 +20,7 @@ export const RuntimeRole = Object.freeze({
     popup: 'popup',
     content: 'content',
     settings: 'settings',
+    search: 'search',
 });
 
 const runtimeSenderIds = Object.freeze({
@@ -27,6 +28,7 @@ const runtimeSenderIds = Object.freeze({
     [RuntimeRole.popup]: 2,
     [RuntimeRole.content]: 3,
     [RuntimeRole.settings]: 4,
+    [RuntimeRole.search]: 5,
 });
 
 /** @type {typeof globalThis & import('ebireader-runtime').EmbeddedGlobals} */
