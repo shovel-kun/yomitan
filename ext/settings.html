@@ -635,7 +635,7 @@
         <div class="settings-item"><div class="settings-item-inner">
             <div class="settings-item-left">
                 <div class="settings-item-label">Allow scanning search page content</div>
-                <div class="settings-item-description">Text on the <a href="/search.html" target="_blank" rel="noopener">search page</a> can be scanned for definitions, which will open a popup.</div>
+                <div class="settings-item-description">Text on the <a href="/search.html" target="_blank" rel="noopener" class="action-open-search-page">search page</a> can be scanned for definitions, which will open a popup.</div>
             </div>
             <div class="settings-item-right">
                 <label class="toggle"><input type="checkbox" data-setting="scanning.enableOnSearchPage"><span class="toggle-body"><span class="toggle-track"></span><span class="toggle-knob"></span></span></label>
@@ -1424,7 +1424,7 @@
             <div class="settings-item-inner">
                 <div class="settings-item-left">
                     <div class="settings-item-label">
-                        Use a native browser window instead of an embedded popup
+                        Use a separate search window instead of an embedded popup
                         <a tabindex="0" class="more-toggle more-only" data-parent-distance="4">(?)</a>
                     </div>
                 </div>
@@ -1435,8 +1435,8 @@
             <div class="settings-item-children more" hidden>
                 <p>
                     Instead of showing definitions in a popup embedded into the webpage,
-                    a native browser window containing the popup content will be opened instead.
-                    This window will be shared across all tabs.
+                    a separate search window containing the popup content will be opened instead.
+                    This window will be shared across the app.
                 </p>
                 <p>
                     <a tabindex="0" class="more-toggle" data-parent-distance="3">Less&hellip;</a>
@@ -1635,7 +1635,7 @@
         <div class="heading-description more" hidden>
             <p>
                 Yomitan is able to scan the sentence surrounding a term and parse individual words
-                of the query on the <a href="/search.html" target="_blank" rel="noopener">search page</a>.
+                of the query on the <a href="/search.html" target="_blank" rel="noopener" class="action-open-search-page">search page</a>.
                 This information can also be added to Anki cards to provide additional context.
             </p>
             <p>
@@ -2216,7 +2216,7 @@
             <div class="settings-item-left">
                 <div class="settings-item-invalid-indicator"></div>
                 <div class="settings-item-label">Enable background clipboard text monitoring</div>
-                <div class="settings-item-description">Open the search page in a new window when text is copied to the clipboard.</div>
+                <div class="settings-item-description">Open the search page when text is copied to the clipboard.</div>
             </div>
             <div class="settings-item-right">
                 <label class="toggle"><input type="checkbox" class="permissions-toggle" data-permissions-setting="clipboard.enableBackgroundMonitor" data-required-permissions="clipboardRead"><span class="toggle-body"><span class="toggle-track"></span><span class="toggle-knob"></span></span></label>
@@ -2440,14 +2440,6 @@
         <div class="heading-container-left"><h2 id="security"><a href="#security">Security</a></h2></div>
     </div>
     <div class="settings-group">
-        <a href="/permissions.html" rel="noopener" class="settings-item settings-item-button"><div class="settings-item-inner">
-            <div class="settings-item-left">
-                <div class="settings-item-label">Configure Yomitan Permissions</div>
-            </div>
-            <div class="settings-item-right open-panel-button-container">
-                <button type="button" class="icon-button"><span class="icon-button-inner"><span class="icon" data-icon="material-right-arrow"></span></span></button>
-            </div>
-        </div></a>
         <div class="settings-item advanced-only">
             <div class="settings-item-inner">
                 <div class="settings-item-left">

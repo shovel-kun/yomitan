@@ -348,9 +348,9 @@ class DisplayController {
 
         const tooltip = document.querySelectorAll('.tooltip');
         for (let i = 0; i < tooltip.length; i++) {
-            tooltip[i].innerHTML = '<a class="action-open-permissions">Please enable permissions</a>';
+            tooltip[i].innerHTML = '<a class="action-open-settings">Please enable permissions</a>';
         }
-        this._setupButtonEvents('.action-open-permissions', null, chrome.runtime.getURL('/permissions.html'));
+        this._setupButtonEvents('.action-open-settings', 'openSettingsPage', chrome.runtime.getURL('/settings.html'));
     }
 
     /** @returns {Promise<boolean>} */

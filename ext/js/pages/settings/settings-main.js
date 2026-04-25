@@ -58,6 +58,26 @@ import {chrome} from '../../chrome-mock.js';
 installEmbeddedClientRuntime(RuntimeRole.settings, chrome.runtime);
 
 /**
+ * @param {import('../../comm/api.js').API} api
+ */
+function setupHostedPageLinks(api) {
+    /** @type {NodeListOf<HTMLAnchorElement>} */
+    const searchLinks = document.querySelectorAll('.action-open-search-page');
+    for (const link of searchLinks) {
+        link.addEventListener('click', (e) => {
+            if (e.button !== 0) { return; }
+            void api.commandExec('openSearchPage', {mode: 'full'});
+            e.preventDefault();
+        }, false);
+        link.addEventListener('auxclick', (e) => {
+            if (e.button !== 1) { return; }
+            void api.commandExec('openSearchPage', {mode: 'full'});
+            e.preventDefault();
+        }, false);
+    }
+}
+
+/**
  * @param {GenericSettingController} genericSettingController
  */
 async function setupGenericSettingController(genericSettingController) {
@@ -75,6 +95,8 @@ async function checkNeedsCustomTemplatesWarning() {
 }
 
 await Application.main(true, async (application) => {
+    setupHostedPageLinks(application.api);
+
     const documentFocusController = new DocumentFocusController();
     documentFocusController.prepare();
 
