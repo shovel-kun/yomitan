@@ -469,6 +469,14 @@ export class AnkiConnect {
 
         /** @returns {Promise<import('ebireader-host-api').NativeAnkiConnectResponse>} */
         async function nativeFetch() {
+            if (typeof globalThis.handleAnkiConnectAction === 'function') {
+                const directResponse = await globalThis.handleAnkiConnectAction(body, server);
+                const normalizedDirectResponse = unwrapNativeAnkiConnectResponse(directResponse);
+                if (normalizedDirectResponse !== null) {
+                    return normalizedDirectResponse;
+                }
+            }
+
             const nativeParams = {body, server};
             /** @type {unknown} */
             const awaitedPromise = await new Promise((resolve, _reject) => {
