@@ -25,8 +25,10 @@ import {createDictionaryArchiveData, getDictionaryArchiveIndex} from '../dev/dic
 import {parseJson} from '../dev/json.js';
 import {DictionaryDatabase} from '../ext/js/dictionary/dictionary-database.js';
 import {DictionaryImporter} from '../ext/js/dictionary/dictionary-importer.js';
-import {DictionaryImporterMediaLoader} from './mocks/dictionary-importer-media-loader.js';
+import {chrome} from './mocks/common.js';
 import {setupStubs} from './utilities/database.js';
+import {installNativeSqliteStubs} from './utilities/native-sqlite.js';
+import {createNativeZipArchiveSource, installNativeZipStubs} from './utilities/native-zip.js';
 
 const dirname = pathDirname(fileURLToPath(import.meta.url));
 
@@ -44,17 +46,25 @@ async function createTestDictionaryArchiveData(dictionary, dictionaryName) {
 }
 
 /**
+ * @param {string} dictionary
+ * @param {string} [dictionaryName]
+ * @returns {Promise<string>}
+ */
+async function createTestDictionaryArchiveSource(dictionary, dictionaryName) {
+    return await createNativeZipArchiveSource(await createTestDictionaryArchiveData(dictionary, dictionaryName));
+}
+
+/**
  * @param {import('vitest').ExpectStatic} expect
  * @param {import('dictionary-importer').OnProgressCallback} [onProgress]
  * @returns {DictionaryImporter}
  */
 function createDictionaryImporter(expect, onProgress) {
-    const dictionaryImporterMediaLoader = new DictionaryImporterMediaLoader();
-    return new DictionaryImporter(dictionaryImporterMediaLoader, (...args) => {
-        const {index, count} = args[0];
+    return new DictionaryImporter((data) => {
+        const {index, count} = data;
         expect.soft(index <= count).toBe(true);
         if (typeof onProgress === 'function') {
-            onProgress(...args);
+            onProgress(data);
         }
     });
 }
@@ -108,11 +118,22 @@ function countKanjiWithCharacter(kanji, character) {
 describe('Database', () => {
     beforeEach(async () => {
         globalThis.indexedDB = new IDBFactory();
+        vi.stubGlobal('chrome', {
+            ...chrome,
+            runtime: {
+                ...chrome.runtime,
+                sendMessage: () => {},
+            },
+        });
+        /** @type {typeof chrome & {runtime: typeof chrome.runtime & {sendMessage: () => void}}} */ (/** @type {unknown} */ (globalThis.chrome)).runtime.sendMessage = () => {};
+        installNativeSqliteStubs();
+        installNativeZipStubs();
     });
     test('Database invalid usage', async ({expect}) => {
         // Load dictionary data
-        const testDictionarySource = await createTestDictionaryArchiveData('valid-dictionary1');
-        const testDictionaryIndex = await getDictionaryArchiveIndex(testDictionarySource);
+        const testDictionaryData = await createTestDictionaryArchiveData('valid-dictionary1');
+        const testDictionarySource = await createNativeZipArchiveSource(testDictionaryData);
+        const testDictionaryIndex = await getDictionaryArchiveIndex(testDictionaryData);
 
         const title = testDictionaryIndex.title;
         const titles = new Map([
@@ -164,7 +185,7 @@ describe('Database', () => {
                 const dictionaryDatabase = new DictionaryDatabase();
                 await dictionaryDatabase.prepare();
 
-                const testDictionarySource = await createTestDictionaryArchiveData(name);
+                const testDictionarySource = await createTestDictionaryArchiveSource(name);
 
                 /** @type {import('dictionary-importer').ImportDetails} */
                 const detaultImportDetails = {prefixWildcardsSupported: false, yomitanVersion: '0.0.0.0'};
@@ -181,8 +202,9 @@ describe('Database', () => {
             const fakeImportDate = testData.expectedSummary.importDate;
 
             // Load dictionary data
-            const testDictionarySource = await createTestDictionaryArchiveData('valid-dictionary1');
-            const testDictionaryIndex = await getDictionaryArchiveIndex(testDictionarySource);
+            const testDictionaryData = await createTestDictionaryArchiveData('valid-dictionary1');
+            const testDictionarySource = await createNativeZipArchiveSource(testDictionaryData);
+            const testDictionaryIndex = await getDictionaryArchiveIndex(testDictionaryData);
 
             const title = testDictionaryIndex.title;
             const titles = new Map([
@@ -315,8 +337,9 @@ describe('Database', () => {
         describe.each(cleanupTestCases)('Testing cleanup method $clearMethod', ({clearMethod}) => {
             test('Import data and test', async ({expect}) => {
                 // Load dictionary data
-                const testDictionarySource = await createTestDictionaryArchiveData('valid-dictionary1');
-                const testDictionaryIndex = await getDictionaryArchiveIndex(testDictionarySource);
+                const testDictionaryData = await createTestDictionaryArchiveData('valid-dictionary1');
+                const testDictionarySource = await createNativeZipArchiveSource(testDictionaryData);
+                const testDictionaryIndex = await getDictionaryArchiveIndex(testDictionaryData);
 
                 // Setup database
                 const dictionaryDatabase = new DictionaryDatabase();

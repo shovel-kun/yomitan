@@ -325,10 +325,7 @@ export class Database {
         const sql = `SELECT id, json(data) as data FROM ${tableName};`;
         const {rows} = await this._execute(sql);
 
-        return rows.map((row) => ({
-            ...safeJsonParse(getStringValue(row, 'data') ?? '{}', {}),
-            id: row.id,
-        }));
+        return rows.map((row) => safeJsonParse(getStringValue(row, 'data') ?? '{}', {}));
     }
 
     /**
@@ -358,9 +355,10 @@ export class Database {
 
             await Promise.all(indexColumns.map(async (indexName, indexIndex) => {
                 const data = {item, itemIndex, indexIndex};
+                const operator = typeof query === 'string' && query.includes('%') ? 'LIKE' : '=';
                 const sql = `SELECT id, json(data) as value
                              FROM ${tableName}
-                             WHERE json_extract(data, '$.${indexName}') = ?`;
+                             WHERE json_extract(data, '$.${indexName}') ${operator} ?`;
 
                 const {rows} = await this._execute(sql, [query]);
                 for (const row of rows) {

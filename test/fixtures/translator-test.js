@@ -23,7 +23,8 @@ import {DictionaryDatabase} from '../../ext/js/dictionary/dictionary-database.js
 import {DictionaryImporter} from '../../ext/js/dictionary/dictionary-importer.js';
 import {Translator} from '../../ext/js/language/translator.js';
 import {chrome, fetch} from '../mocks/common.js';
-import {DictionaryImporterMediaLoader} from '../mocks/dictionary-importer-media-loader.js';
+import {installNativeSqliteStubs} from '../utilities/native-sqlite.js';
+import {createNativeZipArchiveSource, installNativeZipStubs} from '../utilities/native-zip.js';
 import {createDomTest} from './dom-test.js';
 
 vi.stubGlobal('indexedDB', indexedDB);
@@ -38,17 +39,18 @@ vi.stubGlobal('chrome', chrome);
  */
 export async function createTranslatorContext(dictionaryDirectory, dictionaryName) {
     // Dictionary
-    const testDictionaryData = await createDictionaryArchiveData(dictionaryDirectory, dictionaryName);
+    installNativeSqliteStubs();
+    installNativeZipStubs();
+    const testDictionarySource = await createNativeZipArchiveSource(await createDictionaryArchiveData(dictionaryDirectory, dictionaryName));
 
     // Setup database
-    const dictionaryImporterMediaLoader = new DictionaryImporterMediaLoader();
-    const dictionaryImporter = new DictionaryImporter(dictionaryImporterMediaLoader);
+    const dictionaryImporter = new DictionaryImporter();
     const dictionaryDatabase = new DictionaryDatabase();
     await dictionaryDatabase.prepare();
 
     const {errors, result} = await dictionaryImporter.importDictionary(
         dictionaryDatabase,
-        testDictionaryData,
+        testDictionarySource,
         {prefixWildcardsSupported: true, yomitanVersion: '0.0.0.0'},
     );
 

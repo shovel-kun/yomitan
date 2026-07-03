@@ -469,8 +469,9 @@ export class AnkiConnect {
 
         /** @returns {Promise<import('ebireader-host-api').NativeAnkiConnectResponse>} */
         async function nativeFetch() {
-            if (typeof globalThis.handleAnkiConnectAction === 'function') {
-                const directResponse = await globalThis.handleAnkiConnectAction(body, server);
+            const globals = /** @type {{handleAnkiConnectAction?: (body: import('anki').MessageBody, server: ?string) => unknown | Promise<unknown>}} */ (/** @type {unknown} */ (globalThis));
+            if (typeof globals.handleAnkiConnectAction === 'function') {
+                const directResponse = /** @type {unknown} */ (await globals.handleAnkiConnectAction(body, server));
                 const normalizedDirectResponse = unwrapNativeAnkiConnectResponse(directResponse);
                 if (normalizedDirectResponse !== null) {
                     return normalizedDirectResponse;
@@ -559,7 +560,8 @@ export class AnkiConnect {
      * @returns {Promise<unknown[]>}
      */
     async _invokeMulti(actions) {
-        const result = await this._invoke('multi', {actions});
+        const modifiedActions = this._apiKey !== null ? actions.map((action) => ({...action, key: this._apiKey})) : actions;
+        const result = await this._invoke('multi', {actions: modifiedActions});
         if (!Array.isArray(result)) {
             throw this._createUnexpectedResultError('array', result);
         }

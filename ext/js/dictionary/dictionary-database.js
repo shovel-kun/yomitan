@@ -29,8 +29,8 @@ export class DictionaryDatabase {
         this._dbName = 'dict';
         /** @type {(item: string) => string} */
         this._createOnlyQuery1 = (item) => item;
-        /** @type {(item: import('dictionary-database').DictionaryAndQueryRequest) => string} */
-        this._createOnlyQuery2 = (item) => String(item.query);
+        /** @type {(item: import('dictionary-database').DictionaryAndQueryRequest) => string | number} */
+        this._createOnlyQuery2 = (item) => item.query;
         /** @type {(item: import('dictionary-database').TermExactRequest) => string} */
         this._createOnlyQuery3 = (item) => item.term;
         /** @type {(item: import('dictionary-database').MediaRequest) => string} */
@@ -240,9 +240,12 @@ export class DictionaryDatabase {
                 const promise = this._db.bulkDelete(objectStoreName, indexName, query, filterKeys, onProgressWrapper);
                 promises.push(promise);
             }
-            await Promise.all(promises).catch((error) => {
+            try {
+                await Promise.all(promises);
+            } catch (error) {
                 log.error(error);
-            });
+                throw error;
+            }
         }
     }
 
