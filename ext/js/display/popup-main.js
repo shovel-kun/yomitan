@@ -29,6 +29,7 @@ import {Display} from './display.js';
 import {chrome} from '../chrome-mock.js';
 
 installEmbeddedClientRuntime(RuntimeRole.popup, chrome.runtime);
+applyLookupOrigin();
 let pendingNativeLookupRequestId = getRequestIdFromLocation();
 
 /**
@@ -39,6 +40,19 @@ function getRequestIdFromLocation() {
     if (requestId === null) { return null; }
     const parsed = Number.parseInt(requestId, 10);
     return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * The reader sends the manga's title and the chapter's web address along with a lookup. Yomitan expects them in the
+ * history state, or in `document.title` for lookups made inside the popup.
+ */
+function applyLookupOrigin() {
+    if (history.state !== null) { return; }
+    const params = new URLSearchParams(window.location.search);
+    const documentTitle = params.get('origin_title');
+    if (documentTitle === null) { return; }
+    document.title = documentTitle;
+    history.replaceState({id: null, state: {documentTitle, url: params.get('origin_url') ?? ''}}, '');
 }
 
 /** */
@@ -73,6 +87,7 @@ function getResolvedLookupSourceText(display) {
     return null;
 }
 
+window.addEventListener('popstate', applyLookupOrigin);
 window.addEventListener('popstate', updatePendingLookupRequestId);
 
 await Application.main(true, async (application) => {
