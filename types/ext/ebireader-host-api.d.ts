@@ -30,10 +30,19 @@ import type {
     ApiReturn as BaseApiReturn,
 } from './api-map';
 
+export type ResolvedLookup = {
+    /** The text as it was looked up, before deinflection. */
+    sourceText: string;
+    /** The headword that matched. */
+    term: string;
+    /** Empty for a kanji entry. */
+    reading: string;
+};
+
+/** The match is null when no entry was found. */
 export type NativeResolvedLookupParams = {
     requestId: number;
-    sourceText: string | null;
-};
+} & {[Key in keyof ResolvedLookup]: ResolvedLookup[Key] | null};
 
 export type DisplayPopupPositionParams = {
     viewport: Popup.Rect;
