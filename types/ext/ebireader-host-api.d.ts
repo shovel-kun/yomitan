@@ -174,6 +174,7 @@ export type NativeAnkiConnectResponse = {
     ok: boolean;
     status: number;
     data: unknown;
+    answeredBy: string;
 };
 
 type BackgroundApiSurface = {

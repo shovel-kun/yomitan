@@ -123,7 +123,7 @@ export class DisplayContentManager {
             historyMode: 'new',
             focus: false,
             params,
-            state: null,
+            state: this._display.getLookupOrigin(),
             content: null,
         });
     }

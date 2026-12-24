@@ -1038,7 +1038,7 @@
                                             "format": {
                                                 "type": "string",
                                                 "enum": ["png", "jpeg"],
-                                                "default": "png"
+                                                "default": "jpeg"
                                             },
                                             "quality": {
                                                 "type": "integer",

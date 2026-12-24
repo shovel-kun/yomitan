@@ -696,13 +696,15 @@ export class DisplayAnki {
      */
     _updateSaveButtons(dictionaryEntryDetails) {
         if (this._checkForDuplicates && this._noteDupeCheckFirst) { this._removeDupeIndicators(); }
+        // Retrying after a failed connection updates the same entries again.
+        for (const container of document.querySelectorAll('.note-actions-container')) { container.textContent = ''; }
         const displayTagsAndFlags = this._displayTagsAndFlags;
         for (let entryIndex = 0, entryCount = dictionaryEntryDetails.length; entryIndex < entryCount; ++entryIndex) {
             for (const [cardFormatIndex, {canAdd, noteIds, noteInfos, ankiError}] of dictionaryEntryDetails[entryIndex].noteMap.entries()) {
                 const button = this._createSaveButtons(entryIndex, cardFormatIndex);
                 if (button !== null) {
-                    button.disabled = !canAdd;
-                    button.hidden = (ankiError !== null);
+                    // When Anki can't be reached the button stays, so that pressing it retries and says what is wrong.
+                    button.disabled = !canAdd && ankiError === null;
                     if (ankiError && ankiError.message !== 'Anki not connected') {
                         log.error(ankiError);
                     }
@@ -873,10 +875,16 @@ export class DisplayAnki {
         const details = dictionaryEntryDetails[dictionaryEntryIndex].noteMap.get(cardFormatIndex);
         if (typeof details === 'undefined') { return; }
 
-        const {requirements} = details;
+        const {requirements, ankiError} = details;
 
         const button = this._saveButtonFind(dictionaryEntryIndex, cardFormatIndex);
         if (button === null || button.disabled) { return; }
+
+        if (ankiError !== null) {
+            button.disabled = true;
+            await this._retryAnkiConnection(dictionaryEntryIndex, cardFormatIndex);
+            return;
+        }
 
         /** @type {Error[]} */
         const allErrors = [];
@@ -914,6 +922,34 @@ export class DisplayAnki {
             this._showErrorNotification(allErrors);
         } else {
             this._hideErrorNotification(true);
+        }
+    }
+
+    /**
+     * Anki could not be reached when the word was looked up, so it is not known yet whether it has the word already.
+     * Asks again, then saves the note or says why it was not saved.
+     * @param {number} dictionaryEntryIndex
+     * @param {number} cardFormatIndex
+     */
+    async _retryAnkiConnection(dictionaryEntryIndex, cardFormatIndex) {
+        this._hideErrorNotification(true);
+        const progressIndicatorVisible = this._display.progressIndicatorVisible;
+        const overrideToken = progressIndicatorVisible.setOverride(true);
+        try {
+            await this._updateDictionaryEntryDetails();
+        } finally {
+            progressIndicatorVisible.clearOverride(overrideToken);
+        }
+
+        const details = this._dictionaryEntryDetails?.[dictionaryEntryIndex]?.noteMap.get(cardFormatIndex);
+        if (typeof details === 'undefined') { return; }
+        const {ankiError, noteIds} = details;
+        if (ankiError !== null) {
+            this._showErrorNotification([new Error(`The card was not added. ${ankiError.message}`)]);
+        } else if (noteIds !== null && noteIds.length > 0) {
+            this._showErrorNotification([new Error('The card was not added, because Anki already has this word.')]);
+        } else {
+            await this._saveAnkiNote(dictionaryEntryIndex, cardFormatIndex);
         }
     }
 
@@ -1237,9 +1273,8 @@ export class DisplayAnki {
             if (this._checkForDuplicates) {
                 infos = await this._display.application.api.getAnkiNoteInfo(validNotes, this._isAdditionalInfoEnabled());
             } else {
-                const isAnkiConnected = await this._display.application.api.isAnkiConnected();
-                infos = this._getAnkiNoteInfoForceValueIfValid(validNotes, isAnkiConnected);
-                ankiError = isAnkiConnected ? null : new Error('Anki not connected');
+                await this._display.application.api.getAnkiConnectVersion(); // Throws if Anki can't be reached
+                infos = this._getAnkiNoteInfoForceValueIfValid(validNotes, true);
             }
         } catch (e) {
             infos = this._getAnkiNoteInfoForceValueIfValid(validNotes, false);

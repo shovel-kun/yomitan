@@ -76,6 +76,8 @@ export class DisplayHistory extends EventDispatcher {
     /** */
     prepare() {
         window.addEventListener('popstate', this._onPopState.bind(this), false);
+        // A lookup may have changed the state while the display was starting.
+        this._updateStateFromHistory();
     }
 
     /**

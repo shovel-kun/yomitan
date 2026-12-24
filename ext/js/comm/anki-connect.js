@@ -17,7 +17,6 @@
  */
 
 import {ExtensionError} from '../core/extension-error.js';
-import {parseJson} from '../core/json.js';
 import {isObjectNotArray} from '../core/object-utilities.js';
 import {getRootDeckName} from '../data/anki-util.js';
 import {unwrapNativeAnkiConnectResponse} from '../ebireader/host-api.js';
@@ -42,6 +41,16 @@ export class AnkiConnect {
         this._versionCheckPromise = null;
         /** @type {?string} */
         this._apiKey = null;
+        /** @type {string} */
+        this._connectedTo = '';
+    }
+
+    /**
+     * What answered last: "AnkiDroid" or the address of a server.
+     * @type {string}
+     */
+    get connectedTo() {
+        return this._connectedTo;
     }
 
     /**
@@ -460,98 +469,40 @@ export class AnkiConnect {
         /** @type {import('anki').MessageBody} */
         const body = {action, params, version: this._localVersion};
         if (this._apiKey !== null) { body.key = this._apiKey; }
-        /** @type {?Response} */
-        let response = null;
-        /** @type {?import('ebireader-host-api').NativeAnkiConnectResponse} */
-        let nativeResponse = null;
 
+        const {ok, status, data, answeredBy} = await this._sendToHost(body);
+        this._connectedTo = answeredBy;
+        const apiError = isObjectNotArray(data) && typeof data.error === 'string' ? data.error : null;
+        if (!ok) {
+            // The host words this for the reader, so it is shown as it is.
+            const error = new ExtensionError(apiError ?? 'Anki connection failure');
+            error.data = {action, params, status};
+            throw error;
+        }
+        if (apiError !== null) {
+            const error = new ExtensionError(`Anki error: ${apiError}`);
+            error.data = {action, params, status, apiError};
+            throw error;
+        }
+        return data;
+    }
+
+    /**
+     * The host picks AnkiDroid or an AnkiConnect server from the server address.
+     * @param {import('anki').MessageBody} body
+     * @returns {Promise<import('ebireader-host-api').NativeAnkiConnectResponse>}
+     */
+    async _sendToHost(body) {
         const server = this._server;
-
-        /** @returns {Promise<import('ebireader-host-api').NativeAnkiConnectResponse>} */
-        async function nativeFetch() {
-            const globals = /** @type {{handleAnkiConnectAction?: (body: import('anki').MessageBody, server: ?string) => unknown | Promise<unknown>}} */ (/** @type {unknown} */ (globalThis));
-            if (typeof globals.handleAnkiConnectAction === 'function') {
-                const directResponse = /** @type {unknown} */ (await globals.handleAnkiConnectAction(body, server));
-                const normalizedDirectResponse = unwrapNativeAnkiConnectResponse(directResponse);
-                if (normalizedDirectResponse !== null) {
-                    return normalizedDirectResponse;
-                }
-            }
-
-            const nativeParams = {body, server};
-            /** @type {unknown} */
-            const awaitedPromise = await new Promise((resolve, _reject) => {
-                chrome.runtime.sendMessage({action: 'nativeAnkiConnect', params: nativeParams}, (bridgeResponse) => {
-                    resolve(bridgeResponse);
-                });
-            });
-            const normalizedResponse = unwrapNativeAnkiConnectResponse(awaitedPromise);
-            if (normalizedResponse === null) {
-                throw new Error('Invalid native Anki response');
-            }
-            return normalizedResponse;
-        }
-
-        try {
-            if (this._server === null) { throw new Error('Server URL is null'); }
-            response = await fetch(this._server, {
-                method: 'POST',
-                mode: 'cors',
-                cache: 'default',
-                credentials: 'omit',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                redirect: 'follow',
-                referrerPolicy: 'no-referrer',
-                body: JSON.stringify(body),
-            });
-        } catch (e) {
-            const error = new ExtensionError('Anki connection failure');
-            error.data = {action, params, originalError: e};
-            nativeResponse = await nativeFetch();
-            if (!nativeResponse.ok) {
-                throw error;
-            }
-        }
-
-        if (nativeResponse === null && response !== null && !response.ok) {
-            const error = new ExtensionError(`Anki connection error: ${response.status}`);
-            error.data = {action, params, status: response.status};
-            throw error;
-        }
-
-        let responseText = null;
+        const {handleAnkiConnectAction} = /** @type {import('ebireader-runtime').EmbeddedGlobals} */ (/** @type {unknown} */ (globalThis));
         /** @type {unknown} */
-        let result;
-        try {
-            if (nativeResponse !== null) {
-                result = nativeResponse.data;
-                responseText = typeof result === 'string' ? result : JSON.stringify(result);
-            } else {
-                if (response === null) {
-                    throw new Error('Anki request did not return a response');
-                }
-                responseText = await response.text();
-                result = parseJson(responseText);
-            }
-        } catch (e) {
-            const error = new ExtensionError('Invalid Anki response');
-            error.data = {action, params, status: nativeResponse?.status ?? response?.status ?? 0, responseText, originalError: e};
-            throw error;
-        }
-
-        if (typeof result === 'object' && result !== null && !Array.isArray(result)) {
-            const apiError = /** @type {import('core').SerializableObject} */ (result).error;
-            if (typeof apiError !== 'undefined') {
-                // eslint-disable-next-line @typescript-eslint/no-base-to-string
-                const error = new ExtensionError(`Anki error: ${apiError}`);
-                // eslint-disable-next-line @typescript-eslint/no-base-to-string
-                error.data = {action, params, status: nativeResponse?.status ?? response?.status ?? 0, apiError: typeof apiError === 'string' ? apiError : `${apiError}`};
-                throw error;
-            }
-        }
-
+        const response = typeof handleAnkiConnectAction === 'function' ?
+            await handleAnkiConnectAction(JSON.stringify(body), server) :
+            await new Promise((resolve) => {
+                chrome.runtime.sendMessage({action: 'nativeAnkiConnect', params: {body, server}}, resolve);
+            });
+        const result = unwrapNativeAnkiConnectResponse(response);
+        if (result === null) { throw new Error('Invalid native Anki response'); }
         return result;
     }
 
