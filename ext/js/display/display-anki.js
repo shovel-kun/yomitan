@@ -194,7 +194,7 @@ export class DisplayAnki {
      * @param {import('ebireader-host-api').LookupNoteDetails} details
      * @returns {Promise<import('ebireader-host-api').LookupNoteResult>}
      */
-    async addLookupNote({term, reading, sourceText, sentence, sentenceOffset}) {
+    async addLookupNote({term, reading, sourceText, sentence, sentenceOffset, documentTitle, url}) {
         const {api} = this._display.application;
         try {
             await this._display.updateOptions();
@@ -216,9 +216,9 @@ export class DisplayAnki {
 
             /** @type {import('anki-templates-internal').Context} */
             const context = {
-                url: window.location.href,
+                url,
                 sentence: {text: sentence, offset: sentenceOffset},
-                documentTitle: document.title,
+                documentTitle,
                 query: sourceText,
                 fullQuery: sentence,
             };

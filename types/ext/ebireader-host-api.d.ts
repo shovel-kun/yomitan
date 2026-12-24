@@ -53,6 +53,10 @@ export type LookupNoteDetails = {
     sentence: string;
     /** Where `sourceText` starts in `sentence`. */
     sentenceOffset: number;
+    /** Names the manga and the chapter that the word was read in. Empty when they are gone. */
+    documentTitle: string;
+    /** The chapter's web address. Empty when it has none. */
+    url: string;
 };
 
 /**

@@ -62,6 +62,8 @@ const lookup = {
     sourceText: '打ち込んでいる',
     sentence: '打ち込んでいる。\n今も打ち込んでいる',
     sentenceOffset: 11,
+    documentTitle: '吾輩は猫 - 第1話',
+    url: 'https://example.com/cat/1',
 };
 
 /**
@@ -123,6 +125,8 @@ describe('DisplayAnki.addLookupNote', () => {
         display._query = lookup.sourceText;
         display._fullQuery = lookup.sentence;
         display._queryOffset = lookup.sentenceOffset;
+        // The reader sends these along with a lookup
+        vi.spyOn(display.history, 'state', 'get').mockReturnValue({documentTitle: lookup.documentTitle, url: lookup.url});
         displayAnki._noteContext = displayAnki._getNoteContext();
         const [dictionaryEntry] = await display.findDictionaryEntries(lookup.sourceText);
         const {requirements} = await displayAnki._createNote(dictionaryEntry, 2, []);
@@ -135,7 +139,18 @@ describe('DisplayAnki.addLookupNote', () => {
             Sentence: '打ち込んでいる。\n今も<b>打ち込んでいる</b>',
             SentenceFurigana: '打[う]',
             Audio: '[sound:word.mp3]',
+            Rest: '<a href="https://example.com/cat/1">https://example.com/cat/1</a>吾輩は猫 - 第1話',
         });
+    });
+
+    test('leaves out where the word was read when that is not known', async ({window, translator, expect}) => {
+        void window;
+        const {api, displayAnki} = await createDisplayAnki(translator);
+
+        await displayAnki.addLookupNote({...lookup, documentTitle: '', url: ''});
+
+        const [[{fields}]] = api.addAnkiNote.mock.calls;
+        expect(fields.Rest).toBe('<a href=""></a>');
     });
 
     test('does not add a note for a word that has one', async ({window, translator, expect}) => {
