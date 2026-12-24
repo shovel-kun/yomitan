@@ -77,11 +77,6 @@ export type ChromeMockApi = {
             updateProperties: chrome.tabs.UpdateProperties,
             callback?: (tab: chrome.tabs.Tab) => void,
         ): Promise<chrome.tabs.Tab> | void;
-        captureVisibleTab(
-            windowId: number,
-            options: {format?: string, quality?: number},
-            callback: (dataUrl: string) => void,
-        ): void;
         getZoom(tabId: number, callback?: (zoomFactor: number) => void): Promise<number> | void;
     };
     windows: {

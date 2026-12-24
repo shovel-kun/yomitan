@@ -25,6 +25,7 @@ import {fetchText} from '../core/fetch-utilities.js';
 import {logErrorLevelToNumber} from '../core/log-utilities.js';
 import {log} from '../core/log.js';
 import {isObjectNotArray} from '../core/object-utilities.js';
+import {toError} from '../core/to-error.js';
 import {clone, deferPromise, promiseTimeout} from '../core/utilities.js';
 import {generateAnkiNoteMediaFileName, INVALID_NOTE_ID, isNoteDataValid, mediaFileNameHashOrTimestamp} from '../data/anki-util.js';
 import {arrayBufferToBase64} from '../data/array-buffer-util.js';
@@ -1999,58 +2000,18 @@ export class Backend {
     }
 
     /**
-     * @param {number} tabId
-     * @param {number} frameId
+     * EbiReader gives the part of the manga page that the lookup came from, in place of a screenshot of the browser.
      * @param {'jpeg'|'png'} format
      * @param {number} quality
-     * @returns {Promise<string>}
+     * @returns {Promise<?string>} A data URL, or `null` if the lookup did not come from a page.
      */
-    async _getScreenshot(tabId, frameId, format, quality) {
-        const tab = await this._getTabById(tabId);
-        const {windowId} = tab;
-
-        let token = null;
-        const errors = [];
+    async _getLookupPicture(format, quality) {
+        const {handleCaptureLookupPicture} = /** @type {import('ebireader-runtime').EmbeddedGlobals} */ (/** @type {unknown} */ (globalThis));
+        if (typeof handleCaptureLookupPicture !== 'function') { return null; }
         try {
-            if (typeof tabId === 'number' && typeof frameId === 'number') {
-                const action = 'frontendSetAllVisibleOverride';
-                const params = {value: false, priority: 0, awaitFrame: true};
-                token = await this._sendMessageTabPromise(tabId, {action, params}, {frameId});
-            }
-
-            try {
-                return await new Promise((resolve, reject) => {
-                    chrome.tabs.captureVisibleTab(windowId, {format, quality}, (result) => {
-                        const e = chrome.runtime.lastError;
-                        if (e) {
-                            reject(new Error(e.message));
-                        } else {
-                            resolve(result);
-                        }
-                    });
-                });
-            } catch (e) {
-                errors.push(e);
-            }
-
-            // Fallback for some Firefox. Usually `chrome.tabs.captureVisibleTab` works but occasionally it doesn't
-            try {
-                return await browser.tabs.captureVisibleTab(windowId, {format, quality});
-            } catch (e) {
-                errors.push(e);
-            }
-
-            throw new Error('Failed to screenshot, errors: [' + errors.join(', ') + ']');
-        } finally {
-            if (token !== null) {
-                const action = 'frontendClearAllVisibleOverride';
-                const params = {token};
-                try {
-                    await this._sendMessageTabPromise(tabId, {action, params}, {frameId});
-                } catch (e) {
-                    // NOP
-                }
-            }
+            return await handleCaptureLookupPicture(format, quality);
+        } catch (e) {
+            throw new Error(`The picture of the page could not be added. ${toError(e).message}`);
         }
     }
 
@@ -2173,8 +2134,9 @@ export class Backend {
      * @returns {Promise<?string>}
      */
     async _injectAnkiNoteScreenshot(ankiConnect, timestamp, details) {
-        const {tabId, frameId, format, quality} = details;
-        const dataUrl = await this._getScreenshot(tabId, frameId, format, quality);
+        const {format, quality} = details;
+        const dataUrl = await this._getLookupPicture(format, quality);
+        if (dataUrl === null) { return null; }
 
         const {mediaType, data} = this._getDataUrlInfo(dataUrl);
         const extension = getFileExtensionFromImageMediaType(mediaType);

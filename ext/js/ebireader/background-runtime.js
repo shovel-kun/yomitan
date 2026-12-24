@@ -17,7 +17,6 @@
 
 import {ClipboardMonitor} from '../comm/clipboard-monitor.js';
 import {ClipboardReader} from '../comm/clipboard-reader.js';
-import {toError} from '../core/to-error.js';
 import {DictionaryDatabase} from '../dictionary/dictionary-database.js';
 import {Translator} from '../language/translator.js';
 import {chrome} from '../chrome-mock.js';
@@ -65,30 +64,6 @@ function createCurrentWindow() {
 }
 
 /**
- * Before a screenshot Yomitan asks the page's frontend to hide its popups. There is no frontend here, and nothing
- * to hide because the picture comes from the manga page itself.
- * @param {unknown} message
- * @returns {boolean}
- */
-function isFrontendOverride(message) {
-    if (typeof message !== 'object' || message === null) { return false; }
-    const {action} = /** @type {{action?: unknown}} */ (message);
-    return action === 'frontendSetAllVisibleOverride' || action === 'frontendClearAllVisibleOverride';
-}
-
-/**
- * Takes the place of a browser screenshot: the part of the manga page that the lookup came from.
- * @param {{format?: string, quality?: number}} options
- * @returns {Promise<string>} A data URL.
- */
-async function captureLookupPicture({format = 'jpeg', quality = 100}) {
-    const {handleCaptureLookupPicture} = globals;
-    const dataUrl = typeof handleCaptureLookupPicture === 'function' ? await handleCaptureLookupPicture(format, quality) : null;
-    if (typeof dataUrl !== 'string') { throw new Error('There is no manga page to take a picture of'); }
-    return dataUrl;
-}
-
-/**
  * Installs the background-only chrome APIs that inherited upstream backend code still expects.
  * The popup/content roles do not need this larger surface.
  * @returns {void}
@@ -115,12 +90,7 @@ function installEmbeddedBackgroundChromeApis() {
                 actualCallback = /** @type {(response?: unknown) => void} */ (options);
             }
             if (typeof actualCallback === 'function') {
-                const respond = actualCallback;
-                if (isFrontendOverride(message)) {
-                    defer(() => respond({result: null}));
-                    return;
-                }
-                chrome.runtime.sendMessage(message, respond);
+                chrome.runtime.sendMessage(message, actualCallback);
                 return;
             }
             return Promise.resolve(void 0);
@@ -153,18 +123,6 @@ function installEmbeddedBackgroundChromeApis() {
                 return;
             }
             return Promise.resolve(tab);
-        });
-    }
-
-    if (typeof tabs.captureVisibleTab !== 'function') {
-        tabs.captureVisibleTab = /** @type {import('ebireader-runtime').ChromeMockApi['tabs']['captureVisibleTab']} */ (function captureVisibleTab(_windowId, options, callback) {
-            const runtime = /** @type {{lastError?: Error}} */ (chrome.runtime);
-            void captureLookupPicture(options).then(callback, (error) => {
-                // Callers read the reason from here, as with every chrome API that takes a callback.
-                runtime.lastError = toError(error);
-                callback('');
-                delete runtime.lastError;
-            });
         });
     }
 
