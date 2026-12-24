@@ -19,6 +19,7 @@
 import {Application} from '../application.js';
 import {installEmbeddedClientRuntime, RuntimeRole} from '../ebireader/bootstrap.js';
 import {sendNativeResolvedLookup} from '../ebireader/host-api.js';
+import {getResolvedLookup} from '../ebireader/resolved-lookup.js';
 import {DocumentFocusController} from '../dom/document-focus-controller.js';
 import {HotkeyHandler} from '../input/hotkey-handler.js';
 import {DisplayAnki} from './display-anki.js';
@@ -44,33 +45,6 @@ function getRequestIdFromLocation() {
 /** */
 function updatePendingLookupRequestId() {
     pendingNativeLookupRequestId = getRequestIdFromLocation();
-}
-
-/**
- * @param {Display} display
- * @returns {string|null}
- */
-function getResolvedLookupSourceText(display) {
-    const dictionaryEntry = display.dictionaryEntries[display.selectedIndex] ?? display.dictionaryEntries[0] ?? null;
-    if (dictionaryEntry === null) { return null; }
-
-    if (dictionaryEntry.type === 'kanji') {
-        return typeof dictionaryEntry.character === 'string' && dictionaryEntry.character.length > 0 ? dictionaryEntry.character : null;
-    }
-
-    if (dictionaryEntry.type !== 'term' || !Array.isArray(dictionaryEntry.headwords)) {
-        return null;
-    }
-
-    for (const headword of dictionaryEntry.headwords) {
-        if (!Array.isArray(headword.sources)) { continue; }
-        for (const source of headword.sources) {
-            if (!source?.isPrimary) { continue; }
-            return typeof source.originalText === 'string' && source.originalText.length > 0 ? source.originalText : null;
-        }
-    }
-
-    return null;
 }
 
 window.addEventListener('popstate', updatePendingLookupRequestId);
@@ -102,9 +76,13 @@ await Application.main(true, async (application) => {
         if (requestId === null) { return; }
 
         pendingNativeLookupRequestId = null;
+        const {dictionaryEntries, selectedIndex} = display;
+        const resolved = getResolvedLookup(dictionaryEntries[selectedIndex] ?? dictionaryEntries[0] ?? null);
         sendNativeResolvedLookup(chrome.runtime, {
             requestId,
-            sourceText: getResolvedLookupSourceText(display),
+            sourceText: resolved?.sourceText ?? null,
+            term: resolved?.term ?? null,
+            reading: resolved?.reading ?? null,
         });
     });
     display.initializeState();
