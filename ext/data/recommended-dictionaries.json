@@ -650,7 +650,14 @@
                 "downloadUrl": "https://github.com/yomidevs/jmdict-yomitan/releases/latest/download/KANJIDIC_english.zip"
             }
         ],
-        "pronunciation": [],
+        "pronunciation": [
+            {
+                "name": "Kanjium Pitch Accents",
+                "description": "Pitch accent positions for Japanese words, from the Kanjium project. Shows the pitch pattern of a word in the popup.",
+                "homepage": "https://github.com/toasted-nutbread/yomichan-pitch-accent-dictionary",
+                "downloadUrl": "https://github.com/toasted-nutbread/yomichan-pitch-accent-dictionary/releases/download/1.0.0/kanjium_pitch_accents.zip"
+            }
+        ],
         "terms": [
             {
                 "name": "Jitendex",
