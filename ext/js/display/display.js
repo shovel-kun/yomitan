@@ -527,6 +527,15 @@ export class Display extends EventDispatcher {
         }
     }
 
+    /**
+     * Finds what a popup would show for a text.
+     * @param {string} source
+     * @returns {Promise<import('dictionary').DictionaryEntry[]>}
+     */
+    async findDictionaryEntries(source) {
+        return await this._findDictionaryEntries(false, source, '', false, this.getOptionsContext());
+    }
+
     /** */
     async _updateOptionsInner() {
         const options = await this._application.api.optionsGet(this.getOptionsContext());

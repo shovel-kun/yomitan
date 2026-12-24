@@ -188,7 +188,85 @@ export class DisplayAnki {
         };
     }
 
+    /**
+     * Adds the note that the first save button of a popup would add for a word that was looked up earlier. Nothing is
+     * shown, and a word that already has a note never gets a second one.
+     * @param {import('ebireader-host-api').LookupNoteDetails} details
+     * @returns {Promise<import('ebireader-host-api').LookupNoteResult>}
+     */
+    async addLookupNote({term, reading, sourceText, sentence, sentenceOffset}) {
+        const {api} = this._display.application;
+        try {
+            await this._display.updateOptions();
+            if (!this._display.getOptions()?.anki.enable) { return {status: 'ankiDisabled', message: null}; }
+            try {
+                await api.getAnkiConnectVersion();
+            } catch (e) {
+                return {status: 'ankiUnavailable', message: toError(e).message};
+            }
+
+            const dictionaryEntries = await this._display.findDictionaryEntries(sourceText);
+            const dictionaryEntry = this._findLookupEntry(dictionaryEntries, term, reading);
+            if (dictionaryEntry === null) { return {status: 'noEntry', message: null}; }
+
+            const cardFormatIndex = this._cardFormats.findIndex(({type, deck, model}) => (
+                type === dictionaryEntry.type && deck.length > 0 && model.length > 0
+            ));
+            if (cardFormatIndex < 0) { return {status: 'noCardFormat', message: null}; }
+
+            /** @type {import('anki-templates-internal').Context} */
+            const context = {
+                url: window.location.href,
+                sentence: {text: sentence, offset: sentenceOffset},
+                documentTitle: document.title,
+                query: sourceText,
+                fullQuery: sentence,
+            };
+            const {note: noteWithoutMedia, requirements} = await this._createNote(dictionaryEntry, cardFormatIndex, [], context);
+            const [{valid, noteIds}] = await api.getAnkiNoteInfo([noteWithoutMedia], false);
+            if (!valid) { return {status: 'failed', message: null}; }
+            if (noteIds !== null && noteIds.length > 0) { return {status: 'duplicate', message: null}; }
+
+            const {note} = await this._createNote(dictionaryEntry, cardFormatIndex, requirements, context);
+            const noteId = await api.addAnkiNote(note);
+            if (noteId === null) { return {status: 'failed', message: null}; }
+            await this._finishLookupNote(noteId);
+            return {status: 'added', message: null};
+        } catch (e) {
+            log.error(e);
+            return {status: 'failed', message: toError(e).message};
+        }
+    }
+
     // Private
+
+    /**
+     * @param {import('dictionary').DictionaryEntry[]} dictionaryEntries
+     * @param {string} term
+     * @param {string} reading
+     * @returns {?import('dictionary').DictionaryEntry}
+     */
+    _findLookupEntry(dictionaryEntries, term, reading) {
+        return dictionaryEntries.find((dictionaryEntry) => (
+            dictionaryEntry.type === 'kanji' ?
+                dictionaryEntry.character === term :
+                dictionaryEntry.headwords.some((headword) => headword.term === term && headword.reading === reading)
+        )) ?? null;
+    }
+
+    /**
+     * The note exists by now, so a failure here must not make it look like it doesn't.
+     * @param {import('anki').NoteId} noteId
+     */
+    async _finishLookupNote(noteId) {
+        const {api} = this._display.application;
+        try {
+            if (this._suspendNewCards) { await api.suspendAnkiCardsForNote(noteId); }
+            if (this._forceSync) { await api.forceSync(); }
+        } catch (e) {
+            log.error(e);
+        }
+    }
 
     /**
      * @param {import('display').EventArgument<'optionsUpdated'>} details
@@ -1213,10 +1291,10 @@ export class DisplayAnki {
      * @param {import('dictionary').DictionaryEntry} dictionaryEntry
      * @param {number} cardFormatIndex
      * @param {import('anki-note-builder').Requirement[]} requirements
+     * @param {?import('anki-templates-internal').Context} [context]
      * @returns {Promise<import('display-anki').CreateNoteResult>}
      */
-    async _createNote(dictionaryEntry, cardFormatIndex, requirements) {
-        const context = this._noteContext;
+    async _createNote(dictionaryEntry, cardFormatIndex, requirements, context = this._noteContext) {
         if (context === null) { throw new Error('Note context not initialized'); }
         const cardFormat = this._cardFormats?.[cardFormatIndex];
         if (typeof cardFormat === 'undefined') { throw new Error('Unsupported note type}'); }

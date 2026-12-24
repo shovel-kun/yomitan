@@ -152,6 +152,24 @@ export function sendNativeResolvedLookup(runtime = chrome.runtime, params) {
 }
 
 /**
+ * Lets the app make Anki notes for words that were looked up earlier.
+ * @param {typeof chrome.runtime} runtime
+ * @param {(details: import('ebireader-host-api').LookupNoteDetails) => Promise<import('ebireader-host-api').LookupNoteResult>} addLookupNote
+ * @returns {void}
+ */
+export function handleNativeAddLookupNote(runtime = chrome.runtime, addLookupNote) {
+    /** @type {import('extension').ChromeRuntimeOnMessageCallback<import('ebireader-host-api').NativeAddLookupNoteMessage>} */
+    const onMessage = ({action, params}) => {
+        if (action !== 'nativeAddLookupNote') { return; }
+        const {requestId, ...details} = params;
+        void addLookupNote(details).then((result) => {
+            void runtime.sendMessage({action: 'nativeLookupNoteResult', params: {requestId, ...result}});
+        });
+    };
+    runtime.onMessage.addListener(onMessage);
+}
+
+/**
  * @param {typeof chrome.runtime} runtime
  * @param {import('ebireader-host-api').BridgeApiParams<'nativeOpenHostPage'>} params
  * @returns {Promise<boolean>}

@@ -44,6 +44,36 @@ export type NativeResolvedLookupParams = {
     requestId: number;
 } & {[Key in keyof ResolvedLookup]: ResolvedLookup[Key] | null};
 
+/** A word that was looked up earlier, with the sentence it was in. */
+export type LookupNoteDetails = {
+    term: string;
+    reading: string;
+    /** The text as it was looked up, before deinflection. */
+    sourceText: string;
+    sentence: string;
+    /** Where `sourceText` starts in `sentence`. */
+    sentenceOffset: number;
+};
+
+/**
+ * - `ankiDisabled`: Anki is turned off in the settings.
+ * - `ankiUnavailable`: Anki doesn't answer.
+ * - `noCardFormat`: no card format has a deck and a model.
+ * - `noEntry`: the dictionaries don't have the word.
+ */
+export type LookupNoteStatus = 'added' | 'duplicate' | 'failed' | 'noEntry' | 'noCardFormat' | 'ankiDisabled' | 'ankiUnavailable';
+
+export type LookupNoteResult = {
+    status: LookupNoteStatus;
+    /** What went wrong, in the words of whatever failed. */
+    message: string | null;
+};
+
+export type NativeAddLookupNoteMessage = {
+    action: 'nativeAddLookupNote';
+    params: {requestId: number} & LookupNoteDetails;
+};
+
 export type DisplayPopupPositionParams = {
     viewport: Popup.Rect;
     popupPosition: Popup.SizeRect;
@@ -69,6 +99,10 @@ export type BridgeApiSurface = {
     };
     nativeResolvedLookup: {
         params: NativeResolvedLookupParams;
+        return: void;
+    };
+    nativeLookupNoteResult: {
+        params: {requestId: number} & LookupNoteResult;
         return: void;
     };
     nativeOpenHostPage: {

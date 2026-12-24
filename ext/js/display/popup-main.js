@@ -18,7 +18,7 @@
 
 import {Application} from '../application.js';
 import {installEmbeddedClientRuntime, RuntimeRole} from '../ebireader/bootstrap.js';
-import {sendNativeResolvedLookup} from '../ebireader/host-api.js';
+import {handleNativeAddLookupNote, sendNativeResolvedLookup} from '../ebireader/host-api.js';
 import {getResolvedLookup} from '../ebireader/resolved-lookup.js';
 import {DocumentFocusController} from '../dom/document-focus-controller.js';
 import {HotkeyHandler} from '../input/hotkey-handler.js';
@@ -86,6 +86,7 @@ await Application.main(true, async (application) => {
         });
     });
     display.initializeState();
+    handleNativeAddLookupNote(chrome.runtime, displayAnki.addLookupNote.bind(displayAnki));
 
     document.documentElement.dataset.loaded = 'true';
 });
