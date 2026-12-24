@@ -44,14 +44,13 @@ function getRequestIdFromLocation() {
 
 /**
  * The reader sends the manga's title and the chapter's web address along with a lookup. Yomitan expects them in the
- * history state, or in `document.title` for lookups made inside the popup.
+ * history state.
  */
 function applyLookupOrigin() {
     if (history.state !== null) { return; }
     const params = new URLSearchParams(window.location.search);
     const documentTitle = params.get('origin_title');
     if (documentTitle === null) { return; }
-    document.title = documentTitle;
     history.replaceState({id: null, state: {documentTitle, url: params.get('origin_url') ?? ''}}, '');
 }
 

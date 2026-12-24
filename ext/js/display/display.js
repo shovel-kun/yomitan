@@ -679,6 +679,17 @@ export class Display extends EventDispatcher {
     }
 
     /**
+     * Where the current lookup came from. A word looked up inside the popup was still met on the same page.
+     * @returns {{url?: string, documentTitle?: string}}
+     */
+    getLookupOrigin() {
+        const {state} = this._history;
+        if (typeof state?.documentTitle !== 'string') { return {}; }
+        const {url, documentTitle} = state;
+        return {url, documentTitle};
+    }
+
+    /**
      * @param {boolean} updateOptionsContext
      */
     searchLast(updateOptionsContext) {
@@ -1008,6 +1019,7 @@ export class Display extends EventDispatcher {
                 sentence,
                 optionsContext,
                 cause: 'queryParser',
+                ...this.getLookupOrigin(),
             },
             content: {
                 dictionaryEntries,
@@ -2389,6 +2401,7 @@ export class Display extends EventDispatcher {
                 sentence: sentence !== null ? sentence : void 0,
                 documentTitle,
                 pageTheme: 'light',
+                ...this.getLookupOrigin(),
             },
             content: {
                 dictionaryEntries: dictionaryEntries !== null ? dictionaryEntries : void 0,
