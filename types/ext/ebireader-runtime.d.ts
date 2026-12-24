@@ -77,6 +77,11 @@ export type ChromeMockApi = {
             updateProperties: chrome.tabs.UpdateProperties,
             callback?: (tab: chrome.tabs.Tab) => void,
         ): Promise<chrome.tabs.Tab> | void;
+        captureVisibleTab(
+            windowId: number,
+            options: {format?: string, quality?: number},
+            callback: (dataUrl: string) => void,
+        ): void;
         getZoom(tabId: number, callback?: (zoomFactor: number) => void): Promise<number> | void;
     };
     windows: {
@@ -158,6 +163,8 @@ export type EmbeddedGlobals = {
     _nativeStorageSave?: (key: string, value: unknown) => void;
     _nativeStorageLoad?: (key: string) => unknown;
     _nativeDictionaryImport?: (archiveContent: string, detailsJson: string) => string;
+    handleAnkiConnectAction?: (bodyJson: string, server: string | null) => Promise<string>;
+    handleCaptureLookupPicture?: (format: string, quality: number) => Promise<string | null>;
     _db?: unknown;
     __yomitanBackgroundMainStarted?: boolean;
 };

@@ -1813,7 +1813,8 @@
             <p>
                 Yomitan supports automatic flashcard creation for <a href="https://apps.ankiweb.net/" target="_blank" rel="noopener noreferrer">Anki</a>,
                 a free application designed to assist in remembering information.
-                This feature requires installation of the <a href="https://foosoft.net/projects/anki-connect/" target="_blank" rel="noopener noreferrer">AnkiConnect</a> plugin.
+                Cards go to AnkiDroid if it is installed on this device.
+                To use Anki on a computer, install the <a href="https://foosoft.net/projects/anki-connect/" target="_blank" rel="noopener noreferrer">AnkiConnect</a> plugin there and enter its address below.
                 <br>
                 See the <a href="https://yomitan.wiki/anki/" target="_blank" rel="noopener noreferrer">Yomitan wiki</a> for a setup guide.
             </p>
@@ -1863,7 +1864,7 @@
                 <div class="settings-item-left">
                     <div class="settings-item-label">AnkiConnect server address</div>
                     <div class="settings-item-description">
-                        Change the URL of the AnkiConnect server.
+                        Leave this as it is to use AnkiDroid on this device. For Anki on a computer, enter the address of its AnkiConnect server.
                         <a tabindex="0" class="more-toggle more-only" data-parent-distance="4">More&hellip;</a>
                     </div>
                 </div>
@@ -1873,8 +1874,9 @@
             </div>
             <div class="settings-item-children more" hidden>
                 <p>
-                    The default address for a server on the same device is <a href="http://127.0.0.1:8765" target="_blank" rel="noopener noreferrer">http://127.0.0.1:8765</a>.
-                    If Anki is running and AnkiConnect is installed, clicking this URL should open a page showing the current version of AnkiConnect.
+                    The default is http://127.0.0.1:8765, which means Anki on this device. AnkiDroid is used if it is installed, without a server.
+                    For Anki on a computer the address looks like http://192.168.1.5:8765. Both devices must be on the same network,
+                    and <em>webBindAddress</em> in the AnkiConnect settings on the computer must be <em>0.0.0.0</em>.
                 </p>
                 <p>
                     <a tabindex="0" class="more-toggle" data-parent-distance="3">Less&hellip;</a>
