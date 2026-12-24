@@ -144,7 +144,7 @@ export class AnkiController {
         this._settingsController.on('optionsChanged', this._onOptionsChanged.bind(this));
 
         const onAnkiSettingChanged = () => { void this._updateOptions(); };
-        const nodes = [ankiApiKeyInput, ...document.querySelectorAll('[data-setting="anki.enable"]')];
+        const nodes = [ankiApiKeyInput, ...document.querySelectorAll('[data-setting="anki.enable"], [data-setting="anki.server"]')];
         for (const node of nodes) {
             node.addEventListener('settingChanged', onAnkiSettingChanged);
         }
