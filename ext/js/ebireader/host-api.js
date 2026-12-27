@@ -77,9 +77,9 @@ export async function waitForPopupReady(runtime = chrome.runtime) {
     const {promise, resolve} = /** @type {import('core').DeferredPromiseDetails<void>} */ (deferPromise());
     /** @type {import('extension').ChromeRuntimeOnMessageCallback<import('ebireader-host-api').BridgeReadyApiMessageAny>} */
     const onMessage = ({action}, _sender, callback) => {
-        if (action === 'popupReady') {
-            resolve();
-        }
+        // The first answer to a message is the one that counts, so the others are not for this listener to answer.
+        if (action !== 'popupReady') { return; }
+        resolve();
         callback({});
     };
 
