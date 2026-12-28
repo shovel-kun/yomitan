@@ -31,8 +31,6 @@
     --search-textbox-height: calc(var(--textarea-line-height) + var(--textarea-padding) * 2);
     --search-textbox-min-height: calc(var(--textarea-line-height) + var(--textarea-padding) * 2);
     --search-textbox-max-height: calc(var(--textarea-line-height) * 5 + var(--textarea-padding) * 2);
-
-    --cog-icon-size: 26px;
 }
 :root:not([data-loaded=true]) {
     --animation-duration: 0s;
@@ -183,22 +181,7 @@ h1 {
 
 /* Search options */
 #search-settings-button>.icon {
-    display: block;
-    background-color: var(--button-default-icon-color);
-    width: var(--cog-icon-size);
-    height: var(--cog-icon-size);
-    transition: var(--animation-duration) filter ease-in-out;
-}
-#search-settings-button>.icon:hover,
-#search-settings-button>.icon:focus {
-    filter: invert(0.5);
-}
-#search-settings-button {
-    margin-right: 0;
-    float: right;
-}
-.search-options-right {
-    flex: 1;
+    --icon-size: 20px 20px;
 }
 .search-options {
     display: flex;

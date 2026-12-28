@@ -28,7 +28,8 @@
                 <div class="top-progress-bar-container"><div class="progress-bar-indeterminant" id="progress-indicator" hidden></div></div>
                 <div class="search-header-wrapper">
                     <div class="search-header">
-                        <div id="intro">
+                        <!-- The app shows a title above the page -->
+                        <div id="intro" hidden>
                             <h1>Yomitan Search</h1>
                         </div>
 
@@ -39,13 +40,11 @@
                                         <optgroup label="Default Profile" id="profile-select-option-group"></optgroup>
                                     </select></span>
                                 </div>
-                                <label class="search-option" id="search-option-clipboard-monitor-container">
+                                <!-- The app has no clipboard to watch -->
+                                <label class="search-option" id="search-option-clipboard-monitor-container" hidden>
                                     <label class="toggle"><input type="checkbox" id="clipboard-monitor-enable"><span class="toggle-body"><span class="toggle-track"></span><span class="toggle-knob"></span></span></label>
                                     <span class="search-option-label">Clipboard monitor</span>
                                 </label>
-                                <div class="search-options-right">
-                                    <div class="search-option" id="search-settings-button" data-modal-action="show,search-settings"><span class="icon" data-icon="cog"></span></div>
-                                </div>
                             </div>
                         </div>
                     </div>
@@ -54,10 +53,11 @@
             <div class="search-header-wrapper" id="sticky-search-header">
                 <div class="search-header">
                     <div class="search-textbox-container">
-                        <textarea id="search-textbox" class="scrollbar" placeholder="Input a term, expression, sentence, or block of text" autocomplete="off" lang="ja" autocapitalize="off" autofocus></textarea>
+                        <textarea id="search-textbox" class="scrollbar" placeholder="Word or sentence" autocomplete="off" lang="ja" autocapitalize="off" autofocus></textarea>
                         <button type="button" id="clear-button" class="clear-button"><span class="icon" data-icon="cross"></span></button>
                         <button type="button" id="search-back-button" class="search-button" hidden><span class="icon" data-icon="left-chevron"></span></button>
                         <button type="button" id="search-button" class="search-button"><span class="icon" data-icon="magnifying-glass"></span></button>
+                        <button type="button" id="search-settings-button" class="search-button" data-modal-action="show,search-settings" aria-label="Search settings"><span class="icon" data-icon="cog"></span></button>
                     </div>
                     <div class="scan-disable scrollbar" id="query-parser-container" hidden>
                         <div id="query-parser-content" lang="ja"></div>
